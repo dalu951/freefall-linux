@@ -44,6 +44,14 @@ NO_RUNTIME = (
     "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
 )
 
+LINUX_HINT = (
+    " On Linux, install it into this brain with: pip install -e '.[local-stt]' (Python 3.12 or 3.13), "
+    "or use the Freefall Linux AppImage built with on-device speech."
+)
+if sys.platform.startswith("linux"):
+    UNSUPPORTED += LINUX_HINT
+    NO_RUNTIME += LINUX_HINT
+
 
 class LocalSpeechError(RuntimeError):
     """The local model cannot run. The message is for the user."""
@@ -179,9 +187,19 @@ def model_dir(spec: str) -> Path:
     return models_root() / MODELS[spec].folder
 
 
+def xdg_data_home() -> Path:
+    """$XDG_DATA_HOME, or ~/.local/share when it is unset or not absolute."""
+    data = os.environ.get("XDG_DATA_HOME", "")
+    return Path(data) if data and os.path.isabs(data) else Path.home() / ".local/share"
+
+
 def other_copies() -> list[Path]:
     """Model folders of another app that may hold the same files (Handy)."""
-    return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
+    if sys.platform == "darwin":
+        return [Path.home() / "Library/Application Support/com.pais.handy/models"]
+    if sys.platform.startswith("linux"):
+        return [xdg_data_home() / "com.pais.handy/models"]
+    return []
 
 
 def python_supported() -> bool:
@@ -309,6 +327,8 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
+    if sys.platform.startswith("linux"):
+        wanted += os.environ.get("LANGUAGE", "").split(":")  # the desktop's ordered language list
     wanted.append(os.environ.get("LANG", ""))
     for tag in wanted:
         code = tag.replace("_", "-").split("-")[0].lower()

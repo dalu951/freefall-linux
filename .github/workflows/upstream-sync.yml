@@ -1,0 +1,92 @@
+# Keeps the fork level with upstream walidboulanouar/freefall (Freefall Linux
+# Edition). Once a day it merges upstream main into the branch sync/upstream,
+# opens (or refreshes) a pull request into main, starts CI on it and turns on
+# auto-merge, so main only moves through the same required checks as any other
+# change. A merge conflict, or an upstream change to workflow files (which this
+# token may not push), is never resolved here: the run fails and opens an issue.
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'dalu951/freefall-linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      UPSTREAM: https://github.com/walidboulanouar/freefall.git
+      BRANCH: sync/upstream
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge upstream main
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898231+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "main already contains upstream/main"
+            echo "behind=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "behind=$(git rev-list --count HEAD..upstream/main)" >> "$GITHUB_OUTPUT"
+          git switch -C "$BRANCH"
+          if ! git merge --no-edit -m "Merge upstream walidboulanouar/freefall main" upstream/main; then
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
+            git merge --abort
+            echo "conflict=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only main HEAD -- .github/workflows | grep -q .; then
+            git diff --name-only main HEAD -- .github/workflows > "$RUNNER_TEMP/conflicts.txt"
+            echo "workflows=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$BRANCH"
+          echo "pushed=1" >> "$GITHUB_OUTPUT"
+      - name: Open the sync pull request, start CI, enable auto-merge
+        if: steps.merge.outputs.pushed == '1'
+        env:
+          BEHIND: ${{ steps.merge.outputs.behind }}
+        run: |
+          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -z "$pr" ]; then
+            gh pr create --repo "$REPO" --base main --head "$BRANCH" \
+              --title "Sync with upstream walidboulanouar/freefall" \
+              --body "Automatic merge of upstream main ($BEHIND new commit(s)). Merges itself once the required checks pass."
+          fi
+          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
+          gh pr merge "$BRANCH" --repo "$REPO" --auto --merge
+      - name: Ask for a hand
+        if: steps.merge.outputs.conflict == '1' || steps.merge.outputs.workflows == '1'
+        env:
+          CONFLICT: ${{ steps.merge.outputs.conflict }}
+        run: |
+          if [ -f "$RUNNER_TEMP/conflicts.txt" ]; then files=$(sed 's/^/- /' "$RUNNER_TEMP/conflicts.txt"); else files="(none listed)"; fi
+          if [ "$CONFLICT" = "1" ]; then why="Merging upstream main conflicts in:"; else why="Upstream changed workflow files, which this token may not push:"; fi
+          title="Upstream sync needs a hand"
+          body=$(printf '%s\n\n%s\n\nMerge upstream main by hand in a pull request (git fetch upstream; git merge upstream/main).\nRun: %s/%s/actions/runs/%s' "$why" "$files" "$GITHUB_SERVER_URL" "$REPO" "$GITHUB_RUN_ID")
+          open=$(gh issue list --repo "$REPO" --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$open" ]; then gh issue comment "$open" --repo "$REPO" --body "$body"; else gh issue create --repo "$REPO" --title "$title" --body "$body"; fi
+          exit 1

@@ -437,8 +437,12 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        risk_image: str = "auto",
     ):
+        if risk_image not in ("auto", "always"):
+            raise ValueError(f"risk_image must be auto or always, got {risk_image!r}")
         self.fast_path = fast_path
+        self.risk_image = risk_image
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -547,6 +551,14 @@ class SafetyGate:
         dialog = element_dialog(el)
         return element_describe(el) + (f" in dialog {quote(dialog[:200])}" if dialog else "")
 
+    def needs_image(self, cmd: Command, what: str) -> bool:
+        """Does the risk question need the screenshot? Not when the target is
+        a named element (`what`, from the client's accessibility table) and
+        the line acts on it, not on whatever has focus (Space, Return)."""
+        if self.risk_image == "always" or not what.strip():
+            return True
+        return is_focus_key(cmd)
+
     @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
@@ -603,7 +615,7 @@ class SafetyGate:
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
-        images = [frame] if frame is not None else []
+        images = [frame] if frame is not None and self.needs_image(cmd, what) else []
         t0 = time.perf_counter()
         answers = None
         backend = ""

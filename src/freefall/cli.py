@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import posixpath
 import sys
 import time
 from contextlib import aclosing
@@ -158,9 +159,120 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+LINUX_CLIENT = "freefall-linux"
+LINUX_CLIENT_HINT = (
+    "On Linux the screen, keys and mouse go through the freefall-linux client (clients/linux, or the "
+    "Freefall Linux AppImage); this brain plans and checks safety."
+)
+
+
+def linux_session_type(env=None) -> str | None:
+    """This Linux login's session: wayland, x11, or None without a graphical session."""
+    env = os.environ if env is None else env
+    kind = (env.get("XDG_SESSION_TYPE") or "").strip().lower()
+    if kind in ("wayland", "x11"):
+        return kind
+    if env.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if env.get("DISPLAY"):
+        return "x11"
+    return None
+
+
+# Places distributions install the desktop portal and the AT-SPI bus launcher.
+_PORTAL_PATHS = (
+    "/usr/libexec/xdg-desktop-portal",
+    "/usr/lib/xdg-desktop-portal",
+    "/usr/lib/x86_64-linux-gnu/xdg-desktop-portal",
+)
+_ATSPI_PATHS = (
+    "/usr/libexec/at-spi-bus-launcher",
+    "/usr/lib/at-spi-bus-launcher",
+    "/usr/lib/at-spi2-core/at-spi-bus-launcher",
+    "/usr/lib/x86_64-linux-gnu/at-spi-bus-launcher",
+)
+
+
+def _perm_checks_linux(env=None, exists=None, which=None, has_module=None) -> list[tuple[str, str, str]]:
+    """Linux has no permission panes: report the session and the services the
+    freefall-linux client needs. Every probe can be replaced for tests; none
+    opens a device, starts a service or prints a value from the environment."""
+    import importlib.util
+    import shutil
+
+    env = os.environ if env is None else env
+    exists = os.path.exists if exists is None else exists
+    which = shutil.which if which is None else which
+    if has_module is None:
+
+        def has_module(name: str) -> bool:
+            return importlib.util.find_spec(name) is not None
+
+    rows: list[tuple[str, str, str]] = []
+    session = linux_session_type(env)
+    if session is None:
+        rows.append(("Display session", "MISSING", "no WAYLAND_DISPLAY or DISPLAY: run from a desktop session"))
+    else:
+        rows.append(("Display session", "ok", session))
+    runtime = env.get("XDG_RUNTIME_DIR") or ""
+    bus = bool(env.get("DBUS_SESSION_BUS_ADDRESS")) or bool(runtime and exists(posixpath.join(runtime, "bus")))
+    rows.append(("D-Bus session", "ok" if bus else "MISSING", "portals, AT-SPI, shortcuts"))
+    pipewire = bool(runtime and exists(posixpath.join(runtime, "pipewire-0")))
+    if session == "wayland":
+        rows.append(("PipeWire", "ok" if pipewire else "MISSING", "Wayland screen capture"))
+        portal = which("xdg-desktop-portal") is not None or any(exists(p) for p in _PORTAL_PATHS)
+        rows.append(("Desktop portal", "ok" if portal else "MISSING", "Wayland capture and input consent"))
+    else:
+        rows.append(("PipeWire", "ok" if pipewire else "not found", "microphone; Wayland capture"))
+    atspi = bool(env.get("AT_SPI_BUS_ADDRESS")) or any(exists(p) for p in _ATSPI_PATHS)
+    rows.append(("AT-SPI", "ok" if atspi else "not found", "element labels (optional)"))
+    client = env.get("FREEFALL_LINUX_BIN") or which(LINUX_CLIENT)
+    rows.append(
+        (
+            "Linux client",
+            "ok" if client else "not found",
+            "capture and input (" + LINUX_CLIENT + ")",
+        )
+    )
+    if has_module("sounddevice"):
+        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
+    else:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    return rows
+
+
+# What to do when a Linux check fails: (effect, fix).
+LINUX_FIXES = {
+    "Display session": (
+        "Freefall cannot see a desktop.",
+        "Run it from a terminal inside your Wayland or X11 desktop session, not over plain SSH or a TTY.",
+    ),
+    "D-Bus session": (
+        "the desktop portals, AT-SPI and global shortcuts cannot be reached.",
+        "Run it inside your desktop session, where DBUS_SESSION_BUS_ADDRESS is set.",
+    ),
+    "PipeWire": (
+        "Wayland screen capture cannot start.",
+        "Install and start PipeWire (systemctl --user enable --now pipewire pipewire-pulse).",
+    ),
+    "Desktop portal": (
+        "Wayland screen capture and input consent cannot start.",
+        "Install xdg-desktop-portal and your desktop's backend (for example xdg-desktop-portal-gnome, "
+        "-kde, -wlr or -cosmic), then log out and back in.",
+    ),
+    "Linux client": (
+        "the brain has nothing to see the screen or press keys with.",
+        "Build it with make linux (clients/linux) or use the Freefall Linux AppImage, "
+        "or set FREEFALL_LINUX_BIN to its absolute path.",
+    ),
+}
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -386,7 +498,14 @@ def doctor_fixes(
                     "System Settings > Privacy & Security > Microphone, then restart the app."
                 )
             continue
-        if status == "ok" or name not in PERM_PANES:
+        if status == "ok":
+            continue
+        if name in LINUX_FIXES:
+            if status == "MISSING" or name == "Linux client":
+                effect, fix = LINUX_FIXES[name]
+                fixes.append(f"{name}: {status.lower()}, so {effect} {fix}")
+            continue
+        if name not in PERM_PANES:
             continue
         pane, label, effect = PERM_PANES[name]
         fixes.append(
@@ -400,6 +519,13 @@ def doctor_fixes(
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
+        )
+    elif not usable and sys.platform.startswith("linux"):
+        fixes.append(
+            "No model is reachable: no API key in the environment and no local server running. Pick one: "
+            "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
+            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+            "To try it with no model at all: freefall run --provider fake:demo --text hi"
         )
     elif not usable:
         fixes.append(
@@ -563,7 +689,7 @@ def cmd_doctor(args) -> int:
         from .capture.displays import cursor_position, list_displays
 
         print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
+        unit = "pt" if sys.platform == "darwin" else "px"
         for d in list_displays():
             main = " main" if d.is_main else ""
             print(
@@ -593,12 +719,14 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = app_selection() if sys.platform == "darwin" else (None, None)
     for line in selected_key_report(cfg, *selection):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
     if sys.platform == "win32":
         how = "start with freefall serve"
+    elif sys.platform.startswith("linux"):
+        how = "the Freefall Linux app starts one by itself; by hand: freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
@@ -706,7 +834,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = "px" if sys.platform == "win32" else "pt"
+    unit = "pt" if sys.platform == "darwin" else "px"
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
@@ -722,6 +850,7 @@ async def _run_async(args, cfg: Config) -> int:
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
+        risk_image=cfg.risk_image,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
@@ -738,7 +867,7 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        ax_chain=element_chain if sys.platform == "darwin" else None,
         config=BrainConfig(
             max_turns=cfg.max_turns,
             max_seconds=cfg.max_seconds,
@@ -955,6 +1084,10 @@ def cmd_run(args) -> int:
     if not (args.voice or args.voice_file or (args.text or "").strip()):
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
+    if args.live and sys.platform.startswith("linux"):
+        # Before the live confirmation: this brain has no Linux input backend.
+        print(f"refusing --live: this brain cannot press keys on Linux. {LINUX_CLIENT_HINT}")
+        return 2
     if args.live:
         cfg.dry_run = False
         if not args.yes_live:
@@ -1040,7 +1173,7 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
-    if args.target == "live" and sys.platform == "win32":
+    if args.target == "live" and sys.platform != "darwin":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
     if args.target == "live":
@@ -1122,7 +1255,7 @@ STT_LANGUAGE_HELP = (
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="freefall",
-        description="Voice-and-screen computer-use agent for macOS and Windows",
+        description="Voice-and-screen computer-use agent for macOS, Windows and Linux",
     )
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1161,7 +1294,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
+    r.add_argument(
+        "--no-tap",
+        action="store_true",
+        help="disable the input monitor (dry-run only on Windows; Linux: see freefall-linux)",
+    )
     r.add_argument(
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )

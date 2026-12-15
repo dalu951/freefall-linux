@@ -18,6 +18,7 @@ use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::settle::{self, Outcome, Timing};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -280,6 +281,8 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                // Read before anything runs, so the first frame after it counts.
+                let serial_before = self.b.capture.frame_serial();
                 let mut results: Vec<CommandResult> = Vec::new();
                 for (i, cmd) in c.cmds.iter().enumerate() {
                     // In flight: this command and the ones after it.
@@ -301,7 +304,11 @@ impl<T: Transport> Client<T> {
                 }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
+                let acted = !self.cfg.mode.posts_nothing() && results.iter().any(|r| r.ok);
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
+                if acted {
+                    self.capture_after_action(serial_before)?;
+                }
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -446,6 +453,52 @@ impl<T: Transport> Client<T> {
 
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
+    /// After a batch that acted: wait until the screen shows the reaction and
+    /// has settled ([`settle`]), then send that frame at once instead of at
+    /// the next refresh. User input is still polled every few milliseconds
+    /// while waiting: a takeover or Esc twice ends the wait, and no frame is
+    /// sent.
+    fn capture_after_action(&mut self, serial_before: Option<u64>) -> Result<Outcome, String> {
+        const SLICE: Duration = Duration::from_millis(20);
+        let mut user_moved: Result<bool, String> = Ok(false);
+        let outcome = match serial_before {
+            Some(start) => {
+                let wait = |after: u64, timeout: Duration| -> Option<u64> {
+                    let end = Instant::now() + timeout;
+                    loop {
+                        let left = end.saturating_duration_since(Instant::now());
+                        if left.is_zero() || !matches!(user_moved, Ok(false)) {
+                            return None;
+                        }
+                        if let Some(serial) = self.b.capture.wait_frame(after, left.min(SLICE)) {
+                            return Some(serial);
+                        }
+                        match self.poll_user() {
+                            Ok(Decision::Ignore) => {}
+                            Ok(_) => user_moved = Ok(true),
+                            Err(e) => user_moved = Err(e),
+                        }
+                    }
+                };
+                settle::settle(start, Timing::default(), wait, Instant::now)
+            }
+            None => {
+                std::thread::sleep(settle::FALLBACK_DELAY);
+                Outcome::Settled { frames: 0 }
+            }
+        };
+        if user_moved? || self.stopped {
+            return Ok(outcome);
+        }
+        self.capture_once()?;
+        Ok(outcome)
+    }
+
+    /// The sequence number of the last frame sent (0: none yet).
+    pub fn frame_seq(&self) -> u32 {
+        self.seq
+    }
+
     pub fn poll_user(&mut self) -> Result<Decision, String> {
         let events = match self.monitor.as_mut() {
             Some(m) => m(),

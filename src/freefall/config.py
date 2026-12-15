@@ -81,6 +81,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "risk_image",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -191,6 +192,14 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # Second tier: whether the decider sees the screenshot. "auto": not when
+    # the client names the target element (accessibility table: `button
+    # "Apply"`), and Space/Return, which press whatever has focus, always
+    # send it; a pixel click on nothing known sends it too. Text alone is
+    # about 15x faster on a vision model (no image prefill). The deny rules
+    # and the risky-name floor (send, delete, pay, credentials) still apply.
+    # "always": every risk question carries the screenshot.
+    risk_image: str = "auto"
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -326,6 +335,8 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         return value
     if not ok:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
+    if key == "risk_image" and value not in ("auto", "always"):
+        raise ValueError(f"config 'risk_image' must be auto or always, got {value!r}")
     return value
 
 

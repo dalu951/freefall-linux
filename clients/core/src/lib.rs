@@ -16,6 +16,7 @@ pub mod protocol;
 pub mod runner;
 pub mod safety;
 pub mod session;
+pub mod settle;
 pub mod transport;
 
 pub use session::{Client, ClientConfig};

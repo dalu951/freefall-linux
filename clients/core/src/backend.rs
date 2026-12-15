@@ -26,6 +26,17 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// How many frames the compositor delivered so far, for a capture that
+    /// gets a frame only when the screen changes (PipeWire on Wayland).
+    /// None: this backend cannot tell (the client then waits a fixed delay).
+    fn frame_serial(&self) -> Option<u64> {
+        None
+    }
+    /// Block until a frame newer than serial `after` arrives (returns the
+    /// newest serial) or `timeout` passes (None). See [`crate::settle`].
+    fn wait_frame(&self, _after: u64, _timeout: std::time::Duration) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

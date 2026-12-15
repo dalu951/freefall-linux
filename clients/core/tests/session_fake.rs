@@ -71,12 +71,35 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
 }
 
 fn command(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> Vec<Value> {
+    command_and_frame(brain, c, cmds).0
+}
+
+/// Run a batch; also returns the kinds the client sent after the results:
+/// the settled frame after a batch that acted (core settle), nothing else.
+fn command_and_frame(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> (Vec<Value>, Vec<String>) {
     brain.say("computer.commands", json!({ "cmds": cmds }));
     c.pump(T).unwrap();
-    brain.expect("computer.command.results")["results"]
+    let results = brain.expect("computer.command.results")["results"]
         .as_array()
         .unwrap()
-        .clone()
+        .clone();
+    let mut after = Vec::new();
+    while let Some(m) = brain.0.recv(Duration::from_millis(1)).unwrap() {
+        let kind = match m {
+            Incoming::Text(t) => serde_json::from_str::<Value>(&t).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            Incoming::Binary(_) => "media".into(),
+            Incoming::Closed => panic!("closed"),
+        };
+        assert!(
+            ["media", "media.frame.meta", "ax.elements"].contains(&kind.as_str()),
+            "unexpected {kind} after the results"
+        );
+        after.push(kind);
+    }
+    (results, after)
 }
 
 fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
@@ -562,4 +585,23 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+}
+
+#[test]
+fn a_batch_that_acted_sends_its_settled_frame_right_after_the_results() {
+    let (mut c, mut brain, _h) = drive_session();
+    let before = c.frame_seq();
+    let (r, after) = command_and_frame(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    assert_eq!(after, ["media", "media.frame.meta"]);
+    assert_eq!(c.frame_seq(), before + 1);
+}
+
+#[test]
+fn a_dry_run_batch_sends_no_extra_frame() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let before = c.frame_seq();
+    let (_, after) = command_and_frame(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    assert!(after.is_empty(), "{after:?}");
+    assert_eq!(c.frame_seq(), before);
 }

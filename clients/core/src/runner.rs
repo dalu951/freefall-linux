@@ -230,7 +230,12 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(());
         }
+        let sent_before = c.frame_seq();
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        if c.frame_seq() != sent_before {
+            // A batch ran and its settled frame went out: the refresh counts from it.
+            last_frame = elapsed();
+        }
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }

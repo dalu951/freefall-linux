@@ -307,6 +307,14 @@ pub struct RawFrame {
 
 pub trait FrameSource {
     fn latest(&self) -> Option<RawFrame>;
+    /// Frames delivered so far (PipeWire sends one per redraw). None: unknown.
+    fn serial(&self) -> Option<u64> {
+        None
+    }
+    /// Block until a frame newer than `after` arrives or `timeout` passes.
+    fn wait_newer(&self, _after: u64, _timeout: std::time::Duration) -> Option<u64> {
+        None
+    }
 }
 
 /// Capture over a portal stream.
@@ -363,6 +371,14 @@ impl Capture for PortalCapture {
             Some(t) => portal::private_window(&self.session.stream, t, self.frame_size()),
             None => Vec::new(),
         }
+    }
+
+    fn frame_serial(&self) -> Option<u64> {
+        self.frames.serial()
+    }
+
+    fn wait_frame(&self, after: u64, timeout: std::time::Duration) -> Option<u64> {
+        self.frames.wait_newer(after, timeout)
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {

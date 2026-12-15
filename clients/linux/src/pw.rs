@@ -27,6 +27,9 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct FrameState {
     latest: Option<RawFrame>,
+    /// Frames delivered so far: the compositor sends one per redraw, so a
+    /// newer serial means the screen changed (crate::settle in the core).
+    serial: u64,
     error: Option<String>,
     stream_state: String,
     negotiated: Option<String>,
@@ -37,6 +40,7 @@ impl FrameState {
     fn new() -> Self {
         Self {
             latest: None,
+            serial: 0,
             error: None,
             stream_state: "unconnected".into(),
             negotiated: None,
@@ -57,6 +61,31 @@ impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
         self.shared.0.lock().ok()?.latest.clone()
     }
+
+    fn serial(&self) -> Option<u64> {
+        Some(self.shared.0.lock().ok()?.serial)
+    }
+
+    fn wait_newer(&self, after: u64, timeout: Duration) -> Option<u64> {
+        wait_newer(&self.shared, after, timeout)
+    }
+}
+
+/// Block until the serial passes `after` (Some(newest)), the stream fails or
+/// `timeout` passes (None).
+fn wait_newer(shared: &Shared, after: u64, timeout: Duration) -> Option<u64> {
+    let (lock, cvar) = &**shared;
+    let deadline = Instant::now() + timeout;
+    let mut st = lock.lock().ok()?;
+    while st.serial <= after && st.error.is_none() {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let (guard, res) = cvar.wait_timeout(st, remaining).ok()?;
+        st = guard;
+        if res.timed_out() && st.serial <= after {
+            return None;
+        }
+    }
+    (st.serial > after).then_some(st.serial)
 }
 
 impl Drop for PipeWireFrames {
@@ -278,6 +307,7 @@ impl PipeWireFrames {
                         let (lock, cvar) = &*shared_proc;
                         if let Ok(mut st) = lock.lock() {
                             st.latest = Some(frame);
+                            st.serial += 1;
                             cvar.notify_all();
                         }
                     })
@@ -452,6 +482,45 @@ mod tests {
             wait_for_frame(&shared_err, Duration::from_secs(1))
                 .unwrap_err()
                 .contains("negotiation failed")
+        );
+    }
+
+    #[test]
+    fn wait_newer_wakes_on_a_newer_frame_only() {
+        let shared: Shared = Arc::new((Mutex::new(FrameState::new()), Condvar::new()));
+        assert_eq!(wait_newer(&shared, 0, Duration::from_millis(10)), None);
+        let s = shared.clone();
+        let t = std::thread::spawn(move || {
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(5));
+                let mut st = s.0.lock().unwrap();
+                st.serial += 1;
+                s.1.notify_all();
+            }
+        });
+        let got = wait_newer(&shared, 0, Duration::from_secs(2)).expect("a frame arrives");
+        assert!(got >= 1);
+        t.join().unwrap();
+        assert_eq!(
+            wait_newer(&shared, 3, Duration::from_millis(10)),
+            None,
+            "nothing newer than 3"
+        );
+        assert_eq!(wait_newer(&shared, 1, Duration::from_millis(10)), Some(3));
+    }
+
+    #[test]
+    fn wait_newer_returns_on_stream_error() {
+        let shared_err: Shared = Arc::new((Mutex::new(FrameState::new()), Condvar::new()));
+        {
+            let mut st = shared_err.0.lock().unwrap();
+            st.error = Some("negotiation failed".into());
+        }
+        let t0 = Instant::now();
+        assert_eq!(wait_newer(&shared_err, 0, Duration::from_secs(5)), None);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "a failed stream does not wait out the timeout"
         );
     }
 }

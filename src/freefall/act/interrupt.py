@@ -67,6 +67,12 @@ class UserInputMonitor:
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
+        if sys.platform.startswith("linux"):
+            from .backend import LINUX_LIVE
+
+            self.error = "no input monitor in this brain on Linux. " + LINUX_LIVE
+            self._ready.set()
+            return
         self._run_quartz()
 
     def _run_quartz(self) -> None:
@@ -134,6 +140,8 @@ class UserInputMonitor:
             from .interrupt_win import stop_hook
 
             stop_hook(self)
+            return
+        if sys.platform.startswith("linux"):
             return
         if self._loop is not None:
             import Quartz as Q

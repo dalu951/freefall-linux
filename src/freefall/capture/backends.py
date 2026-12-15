@@ -135,6 +135,19 @@ class MSSBackend:
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
+    if sys.platform.startswith("linux"):
+        from .displays import linux_x11_only
+
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app requires macOS. Linux captures the entire selected display.")
+        if prefer in ("sck", "screencapturekit"):
+            raise CaptureError("sck is macOS-only; use --capture-backend mss on Linux (X11)")
+        try:
+            linux_x11_only()
+        except RuntimeError as exc:
+            raise CaptureError(str(exc)) from None
+        if prefer == "auto":
+            prefer = "mss"
     if sys.platform == "win32":
         if exclude_bundle_ids:
             raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")

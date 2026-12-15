@@ -246,7 +246,7 @@ def confirmed_combo(session) -> str:
     raise AssertionError(f"the gate confirms none of {DELETING_COMBOS} on {gate.platform}")
 
 
-@pytest.mark.parametrize("brain_os", ["darwin", "win32"])
+@pytest.mark.parametrize("brain_os", ["darwin", "win32", "linux"])
 def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     # Both key-name rules run on every host: the Windows one as a brain on
     # Windows sees it (key names and the gate follow the brain's OS when the
@@ -309,7 +309,9 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     } <= kinds
     bad = [(f["type"], errors(f)) for f in frames if errors(f)]
     assert not bad, bad
-    assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
+    assert used == [
+        {"darwin": "press cmd+delete", "win32": "press shift+del", "linux": "press cmd+delete"}[brain_os]
+    ], used
 
 
 # ------------------------------------------------------------------ Swift client (static)

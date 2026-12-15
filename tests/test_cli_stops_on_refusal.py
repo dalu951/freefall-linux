@@ -14,6 +14,54 @@ from freefall.decide.fake import FakeDecider
 from test_brain import make
 
 
+def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
+    from freefall.act.interrupt import UserInputMonitor
+
+    script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
+    brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
+    provider.chunk = len(script)
+    brain.executor.live = True
+    output = []
+    brain.print = output.append
+    monitor = UserInputMonitor(brain.killswitch)
+    brain.executor.user_event_count = lambda: monitor.user_events
+    post = backend.post
+
+    def take_over(event):
+        post(event)
+        if event.kind == "unicode":
+            monitor.handle("mouse_down", None, tagged=False)
+
+    backend.post = take_over
+    result = asyncio.run(brain.run("fill the form"))
+    assert result.status == "stopped" and "typing interrupted" in result.summary
+    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
+    assert [line for line in output if line.startswith("  posted:")] == [f"  posted: {backend.posted[0].describe()}"]
+
+
+def test_esc_twice_during_typing_still_stops_the_run_with_its_own_reason():
+    from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
+
+    script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
+    brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
+    provider.chunk = len(script)
+    brain.executor.live = True
+    monitor = UserInputMonitor(brain.killswitch)
+    brain.executor.user_event_count = lambda: monitor.user_events
+    post = backend.post
+
+    def esc_twice(event):
+        post(event)
+        if event.kind == "unicode":
+            monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=10.0)
+            monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=10.3)
+
+    backend.post = esc_twice
+    result = asyncio.run(brain.run("fill the form"))
+    assert result.status == "stopped" and result.summary == "Esc pressed twice"
+    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
+
+
 def test_failed_cli_open_cannot_type_in_the_previous_app():
     script = 'open "Example"\ntype "sample"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, max_turns=1, app_response_timeout_s=0.01)

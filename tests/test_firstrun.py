@@ -98,6 +98,27 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
 
 
+@pytest.mark.parametrize("env", ["OPENAI_API_KEY", "TEST_OPENAI_KEY", None])
+def test_openai_responses_key(monkeypatch, env):
+    _clear_keys(monkeypatch)
+    provider = "openai-responses:test"
+    cfg = Config(provider=provider, decider=f"structured:{provider}")
+    if env == "TEST_OPENAI_KEY":
+        cfg.set_key_env("openai", env)
+    if env:
+        monkeypatch.setenv(env, "synthetic-key")
+
+    report = "\n".join(selected_key_report(cfg, None, None))
+    notes = "\n".join(serve_notes(cfg))
+    assert "synthetic-key" not in report + notes
+    if env:
+        assert cfg.decider == f"structured:{provider}"
+        assert f"${env}" in report and f"uses {env}" in notes
+    else:
+        assert cfg.decider == "local"
+        assert "NOT set" in report and "needs OPENAI_API_KEY" in notes
+
+
 def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")

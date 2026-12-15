@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
-use crate::privacy::{CaptureScope, TargetBinding};
+use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
@@ -168,8 +168,19 @@ pub fn run_with_output(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
+        // Select once. Capture still checks the bound instance on every frame.
+        let display = if cfg.platform.as_deref() == Some("windows") {
+            match backends.capture.displays().as_slice() {
+                [] => return Err("no display".into()),
+                [only] => only.id,
+                displays => private_display(hooks.target, displays, &backends.capture.windows())
+                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+            }
+        } else {
+            1
+        };
         cfg.scope = CaptureScope::Private {
-            display: 1,
+            display,
             binding: hooks.target,
             name: name.clone(),
         };

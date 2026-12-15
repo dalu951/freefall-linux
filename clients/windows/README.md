@@ -68,8 +68,11 @@ Shift+Delete and checks other combos for risk, and typed text goes through
 the Windows shell deny rules.
 
 Coordinates: the client is per-monitor DPI aware (v2), so global points are
-physical pixels and every display reports scale 1. Display 1 is the primary
-monitor.
+physical pixels and every display reports scale 1. Full-screen capture uses
+the primary monitor (display 1). At startup, `--private APP` picks the monitor
+showing the largest part of the app's topmost visible window. It stays on
+that monitor for the session. If you move the app to another monitor, start
+a new session there.
 
 ## Tests
 

@@ -139,9 +139,17 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        // The brain uses the first display until the frame metadata arrives.
+        let mut displays = self.b.capture.displays();
+        if self.cfg.platform.as_deref() == Some("windows")
+            && let CaptureScope::Private { display, .. } = self.cfg.scope
+            && let Some(index) = displays.iter().position(|d| d.id == display)
+        {
+            displays[..=index].rotate_right(1);
+        }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
-            displays: self.b.capture.displays(),
+            displays,
             modes,
             mode: self.cfg.mode,
             input_backend: if self.cfg.mode.posts_nothing() {

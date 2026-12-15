@@ -263,6 +263,7 @@ class Brain:
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
+        self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
@@ -734,8 +735,15 @@ class Brain:
             await self._point(cmd, timing, frame)
             return
         # A note belongs to the task at dispatch, even if the active task
-        # changes while we wait for the client to accept the command.
-        note_task = self.tasks.active() if cmd.verb == "note" else None
+        # changes while we wait for the client to accept the command. A CLI
+        # run keeps its notes on its own task (note_task_id).
+        note_task_id: int | None = None
+        if cmd.verb == "note":
+            if self.note_task_id is not None:
+                note_task_id = self.note_task_id
+            else:
+                active = self.tasks.active()
+                note_task_id = active.id if active else None
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
@@ -825,7 +833,7 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
-            self.tasks.note_for(note_task.id if note_task else None, cmd.args["text"])
+            self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
         if res.error:
@@ -935,9 +943,13 @@ class Brain:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
+            if self.note_task_id is not None and t.status == "active":
+                self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
         elif op == "activate":
             ok = self.tasks.activate(cmd.args["id"])
+            if self.note_task_id is not None and ok:
+                self.note_task_id = ok.id
             self.feedback.append(f"task #{cmd.args['id']} {'activated' if ok else 'not found'}")
         elif op == "done":
             ok = self.tasks.done(cmd.args["id"])
@@ -950,14 +962,14 @@ class Brain:
         from PIL import Image
 
         a = cmd.args
+        left, top = max(0, a["x"]), max(0, a["y"])
+        right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
+        if right <= left or bottom <= top:
+            self.feedback.append("inspect failed: region outside the screenshot")
+            return
+        box = (left, top, right, bottom)
         try:
             img = Image.open(BytesIO(frame.jpeg))
-            box = (
-                max(0, a["x"]),
-                max(0, a["y"]),
-                min(frame.width, a["x"] + a["w"]),
-                min(frame.height, a["y"] + a["h"]),
-            )
             crop = img.crop(box)
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
             if scale > 1:
@@ -967,17 +979,18 @@ class Brain:
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
+            return
         if self.ax_chain and frame.display is not None:
-            gx, gy = Mapping.for_frame(frame).to_global(a["x"] + a["w"] / 2, a["y"] + a["h"] / 2)
+            # The right and bottom edges are exclusive. Mapping uses pixel centers.
+            gx, gy = Mapping.for_frame(frame).to_global((left + right - 1) / 2, (top + bottom - 1) / 2)
             try:
                 chain = self.ax_chain(gx, gy)
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append("AX at inspect center: " + " < ".join(e.label() for e in chain[:3]))
+                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1013,8 +1026,17 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        if self.extra_images:
+            # The number of full screenshots is only known on this turn.
+            zooms = ". ".join(
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+            )
+            self.feedback.append(
+                f"Use image {len(frames)} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            )
         cursor_px = self._cursor_px(frame)
-        a = self.tasks.active()
+        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1024,7 +1046,7 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
+            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
@@ -1381,7 +1403,11 @@ class Brain:
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
-            self.tasks.add(task, activate=True)
+            if self.note_task_id is None:
+                self.tasks.add(task, activate=True)
+            else:
+                # Another CLI job may have taken and released the active slot.
+                self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")

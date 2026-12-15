@@ -3,6 +3,11 @@
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
 # swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
+#
+# Freefall Linux Edition (fork): pushes and pull requests run the Linux and
+# OS-neutral jobs. The macOS and Windows jobs (python-*/rust-* on those
+# runners, swift, install, msi) run only when started by hand (Actions, CI,
+# Run workflow), so upstream parity is one click away.
 name: CI
 
 on:
@@ -61,10 +66,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos, os: macos-latest }
-          - { name: ubuntu, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
+        # macOS and Windows only when started by hand (see the top of this file).
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"name":"macos","os":"macos-latest"},{"name":"ubuntu","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]' || '[{"name":"ubuntu","os":"ubuntu-latest"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -90,10 +93,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos, os: macos-latest }
-          - { name: ubuntu, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
+        # macOS and Windows only when started by hand (see the top of this file).
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"name":"macos","os":"macos-latest"},{"name":"ubuntu","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]' || '[{"name":"ubuntu","os":"ubuntu-latest"}]') }}
     defaults:
       run:
         shell: bash
@@ -170,6 +171,7 @@ jobs:
 
   swift:
     name: swift
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -187,6 +189,7 @@ jobs:
   # it writes the app's settings, so `make ci` never runs it on a dev machine.
   install:
     name: install
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -280,7 +283,7 @@ jobs:
     name: msi
     runs-on: windows-latest
     timeout-minutes: 30
-    if: vars.FREEFALL_PY_URL != '' && vars.FREEFALL_PY_SHA256 != ''
+    if: github.event_name == 'workflow_dispatch' && vars.FREEFALL_PY_URL != '' && vars.FREEFALL_PY_SHA256 != ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

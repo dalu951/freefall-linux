@@ -18,7 +18,74 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
+> **Freefall Linux Edition.** This is [`dalu951/freefall-linux`](https://github.com/dalu951/freefall-linux), a fork of
+> [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) (MIT) that concentrates on Linux:
+> Wayland (GNOME, KDE, COSMIC, wlroots) and X11. Everything below the [Linux Edition](#linux-edition) section is the
+> upstream README; credit for Freefall goes to its upstream authors.
+
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+
+## Linux Edition
+
+What this fork adds on top of upstream Freefall 0.2.0:
+
+- **The brain runs on Linux.** `freefall doctor` checks the session (Wayland or X11), D-Bus, PipeWire, the desktop
+  portal, AT-SPI and the `freefall-linux` client; the brain captures by itself on X11 and points to the client on
+  Wayland instead of failing on macOS-only modules.
+- **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates shared-memory
+  buffers, which COSMIC and other compositors need.
+- **Faster reactions.** After every action the client sends the new screen as soon as PipeWire reports a redraw and
+  the screen has been still for 120 ms (X11 and Windows: after 200 ms), instead of once a second. When the client
+  names the target element (AT-SPI, for example `button "Apply"`), the safety check judges it from that text without
+  the screenshot, about 15 times faster on a local vision model. Send, delete, pay and credential targets still always
+  ask. `risk_image = "always"` in the config restores the screenshot for every check.
+
+### What works on Linux today
+
+| | Wayland | X11 |
+| --- | --- | --- |
+| Full-screen capture | ScreenCast portal + PipeWire (you confirm a dialog) | yes |
+| One app only (Private mode) | portal window source | yes (Composite) |
+| Act inside one app (Background mode) | AT-SPI | AT-SPI |
+| Element names for safety checks | AT-SPI | AT-SPI |
+| Real mouse and keyboard (Drive mode) | blocked in this release | blocked in this release |
+| Stop | stop shortcut through the GlobalShortcuts portal | Esc twice |
+| Voice, tray, GUI | not yet | not yet |
+
+Dry run is the default: Freefall shows what it would do and clicks nothing.
+
+### Install on Linux
+
+Download `Freefall-linux-x86_64.AppImage` and `SHA256SUMS` from the
+[releases page](https://github.com/dalu951/freefall-linux/releases), then:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x Freefall-linux-x86_64.AppImage
+./Freefall-linux-x86_64.AppImage --text "open the Downloads folder"
+```
+
+The AppImage starts its bundled brain on `127.0.0.1:8765` when none is running. From source:
+
+```bash
+git clone https://github.com/dalu951/freefall-linux
+cd freefall-linux
+make venv
+.venv/bin/freefall doctor
+```
+
+### Use your own OpenAI-compatible server
+
+Any server with an OpenAI-compatible API (vLLM, SGLang, LM Studio, a gateway in your network) works. Put the
+address in `~/.config/freefall/config.toml` and the key in `OPENAI_COMPATIBLE_API_KEY`; never commit either:
+
+```toml
+provider = "openai-compatible:<model-name>"
+decider = "structured:openai-compatible:<model-name>"
+
+[base_urls]
+openai-compatible = "https://<your-server>/v1"
+```
 
 ## Install
 
@@ -485,6 +552,9 @@ make test                     # Python tests, then Swift tests (CI runs the same
 ```
 
 ## License
+
+Freefall Linux Edition is a fork of [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) and keeps
+its MIT license and copyright notice unchanged (see [LICENSE](LICENSE)).
 
 MIT. See [LICENSE](LICENSE).
 

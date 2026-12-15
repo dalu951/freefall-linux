@@ -9,11 +9,16 @@
 # environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
 # NOTARY_ISSUER exist there too.
+#
+# Freefall Linux Edition (fork): a v* tag builds the AppImage only. The DMG
+# and the MSI build only when the workflow is started by hand on a tag
+# (Actions, Release, Run workflow, "Use workflow from" the tag).
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ env:
 jobs:
   dmg:
     name: dmg
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 90
     # The signing and notary secrets live in this environment only (Settings,
@@ -141,7 +147,7 @@ jobs:
     name: msi
     runs-on: windows-latest
     timeout-minutes: 60
-    if: vars.FREEFALL_PY_URL != '' && vars.FREEFALL_PY_SHA256 != ''
+    if: github.event_name == 'workflow_dispatch' && vars.FREEFALL_PY_URL != '' && vars.FREEFALL_PY_SHA256 != ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -173,7 +179,8 @@ jobs:
   release:
     name: draft-release
     needs: [dmg, appimage, msi]
-    if: ${{ !cancelled() && !failure() }}
+    # Releases come from v* tags only, also when started by hand.
+    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -230,6 +237,6 @@ jobs:
               gh release upload "$TAG" assets/* --clobber
               if [ -f "$notes" ]; then gh release edit "$TAG" --notes-file "$notes"; fi
               ;;
-            none) gh release create "$TAG" assets/* --draft --verify-tag "${how[@]}" --title "Freefall $TAG" ;;
+            none) gh release create "$TAG" assets/* --draft --verify-tag "${how[@]}" --title "Freefall Linux Edition $TAG" ;;
             *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
           esac

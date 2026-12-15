@@ -314,7 +314,13 @@ enum AppWindows {
         var title = "Freefall"
         switch name {
         case "onboarding":
-            view = AnyView(OnboardingView(state: state, finish: onboardingDone))
+            // A first run picks up where it left off (a relaunch for Screen
+            // Recording); Run onboarding again starts from the agent page.
+            let flow = state.onboarded ? OnboardingFlow()
+                : OnboardingFlow.resume(saved: state.onboardingResumeStep,
+                                        .init(consentCovered: state.disclosureAccepted,
+                                              permissionsGranted: PermissionsModel.allGranted))
+            view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state))

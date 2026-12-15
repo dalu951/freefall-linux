@@ -92,6 +92,7 @@ def _key_vendor(spec: str) -> str | None:
         "google": "gemini",
         "gemini-live": "gemini",
         "gemini-computer-use": "gemini",
+        "openai-responses": "openai",
         "openai-realtime": "openai",
         "realtime": "openai",
     }.get(vendor, vendor)
@@ -276,7 +277,19 @@ def _perm_checks() -> list[tuple[str, str, str]]:
     return _perm_checks_macos()
 
 
-async def _ping(spec: str, cfg: Config) -> str:
+def _ping_specs(cfg: Config) -> list[str]:
+    from .providers import VENDORS
+
+    # Match adapters, not keys: Gemini Live shares a key with the text adapter.
+    selected, _ = split_spec(cfg.provider)
+    return [
+        cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
+        for vendor, default in DEFAULT_PING_MODELS.items()
+        if cfg.api_key(vendor)
+    ]
+
+
+async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
     from .providers import get_provider
     from .providers.base import Message
 
@@ -290,9 +303,11 @@ async def _ping(spec: str, cfg: Config) -> str:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
-        return f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
+        if not text.strip():
+            return False, "FAIL no text returned within the 20-token ping limit"
+        return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
 
 
 def _is_loopback(url: str) -> bool:
@@ -670,6 +685,14 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def agent_accounts_check(detect=None) -> list[str]:
+    """`codex login status`, `claude auth status` and `agy login --status`, at
+    once, each with a deadline; categories only, no credential file opened."""
+    from . import accounts
+
+    return accounts.summary((detect or accounts.detect)())
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -730,22 +753,31 @@ def cmd_doctor(args) -> int:
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    failed_pings = []
     if args.ping:
-        print("\nPing (tiny text request, a fraction of a cent each):")
-        specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
+        print("\nPing (tiny text requests, provider charges may apply):")
+        specs = args.ping_spec or _ping_specs(cfg)
         for spec in specs:
-            print(f"  {spec:<40} {asyncio.run(_ping(spec, cfg))}")
+            ok, message = asyncio.run(_ping(spec, cfg))
+            print(f"  {spec:<40} {message}")
+            if not ok:
+                failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
     print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    print("Agent CLIs signed in on this Mac (their own status command only):")
+    for line in agent_accounts_check():
+        print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
+    if failed_pings:
+        fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
         fixes.append(point_fix)
     if voice_fix:
@@ -892,6 +924,7 @@ async def _run_async(args, cfg: Config) -> int:
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
+        executor.user_event_count = lambda: monitor.user_events
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
@@ -937,11 +970,19 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
+        # The database outlives this process. A new request owns its notes,
+        # even if a previous command left an unfinished task active.
+        request = tasks.add(task_text, activate=True)
+        brain.note_task_id = request.id
         out(f"task: {task_text}")
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
+    else:
+        # The planner can activate another task or finish this one explicitly.
+        if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
+            tasks.done(request.id)
     finally:
         executor.release_all()
         capturer.stop()
@@ -1212,7 +1253,8 @@ def cmd_bench(args) -> int:
     )
     if args.provider:
         for _ in range(args.provider_n):
-            print(f"{args.provider}: {asyncio.run(_ping(args.provider, cfg))}")
+            _, message = asyncio.run(_ping(args.provider, cfg))
+            print(f"{args.provider}: {message}")
     return 0
 
 

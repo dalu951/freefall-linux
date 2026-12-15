@@ -38,6 +38,7 @@ import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .audio.sources import resample
 from .config import Config
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
@@ -46,6 +47,7 @@ REQUEST_TEXT = "Search for Jev, J E V. Then open the second result."
 EXPECT_SEARCH = "Results for Jev"
 EXPECT_OPEN = "Opened Jev result 2"
 HEADER = struct.Struct(">BdI")
+WIRE_RATE = 24_000
 CHUNK_S = 0.04
 CLIENTS = ("headless", "overlay")  # the headless client, and the same client with the app's companion overlay
 
@@ -92,16 +94,17 @@ class RunResult:
 def make_wav(text: str, out: Path) -> Path:
     aiff = out.with_suffix(".aiff")
     subprocess.run(["say", "-o", str(aiff), text], check=True)
-    subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@24000", "-c", "1", str(aiff), str(out)], check=True)
+    subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{WIRE_RATE}", "-c", "1", str(aiff), str(out)], check=True)
     aiff.unlink(missing_ok=True)
     return out
 
 
 def read_wav(path: Path) -> tuple[bytes, int]:
+    """Use the wire rate for both speech timing and playback."""
     with wave.open(str(path)) as w:
         if w.getsampwidth() != 2 or w.getnchannels() != 1:
             raise ValueError("need 16-bit mono WAV")
-        return w.readframes(w.getnframes()), w.getframerate()
+        return resample(w.readframes(w.getnframes()), w.getframerate(), WIRE_RATE), WIRE_RATE
 
 
 def voiced_span(pcm: bytes, rate: int, threshold_db: float = -40.0) -> tuple[float, float]:

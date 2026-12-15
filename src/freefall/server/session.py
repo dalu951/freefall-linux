@@ -1058,6 +1058,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        cancelled = []
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:
@@ -1066,7 +1067,10 @@ class Session:
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
+                cancelled.append(job)
+        # Cancel both before waiting so the planner cannot send another
+        # command while the speech recognizer closes.
+        await asyncio.gather(*cancelled, return_exceptions=True)
         if self.current:
             self.stopped.add(self.current)
             self.tasks.done(self.current)

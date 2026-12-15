@@ -308,6 +308,14 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
+    @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
+    /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
+    /// relaunch (macOS asks to quit and reopen after Screen Recording) resumes there.
+    var onboardingResumeStep: String? {
+        get { defaults.string(forKey: "onboardingStep") }
+        set { defaults.set(newValue, forKey: "onboardingStep") }
+    }
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
 
@@ -1061,6 +1069,11 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+    }
+    /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
+    static var allGranted: Bool {
+        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.

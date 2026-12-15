@@ -191,19 +191,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      # Release files live in dist/ only. The repo's own assets/ folder (README
+      # images) never goes near a release.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: release-*
-          path: assets
+          path: dist
           merge-multiple: true
       - name: Homebrew cask with this version and the DMG's SHA-256 (when the cask is in the tree)
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          mkdir -p assets
-          if [ -f packaging/homebrew/freefall.rb ] && [ -f assets/Freefall-macOS.dmg ]; then
-            sum="$(sha256sum assets/Freefall-macOS.dmg | cut -d' ' -f1)"
-            python3 scripts/ci/fill_cask.py packaging/homebrew/freefall.rb "${TAG#v}" "$sum" assets/freefall.rb
+          mkdir -p dist
+          if [ -f packaging/homebrew/freefall.rb ] && [ -f dist/Freefall-macOS.dmg ]; then
+            sum="$(sha256sum dist/Freefall-macOS.dmg | cut -d' ' -f1)"
+            python3 scripts/ci/fill_cask.py packaging/homebrew/freefall.rb "${TAG#v}" "$sum" dist/freefall.rb
             echo "Homebrew cask: freefall.rb, version ${TAG#v}, sha256 $sum (copy it to the tap)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::notice::no packaging/homebrew/freefall.rb or no DMG: no cask in this release"
@@ -211,16 +213,20 @@ jobs:
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > assets/freefall-sbom.spdx.json
+        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > dist/freefall-sbom.spdx.json
       - name: SHA256SUMS
-        working-directory: assets
+        working-directory: dist
         run: |
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      # Fails on any file that is not an installer, the cask, the SBOM or
+      # SHA256SUMS, and when SHA256SUMS does not match the files exactly.
+      - name: Only release files in dist/
+        run: python3 scripts/ci/release_files.py dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: assets/*
+          subject-path: dist/*
       - name: Draft release (never published here)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -234,9 +240,9 @@ jobs:
           d=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           case "$d" in
             true)
-              gh release upload "$TAG" assets/* --clobber
+              gh release upload "$TAG" dist/* --clobber
               if [ -f "$notes" ]; then gh release edit "$TAG" --notes-file "$notes"; fi
               ;;
-            none) gh release create "$TAG" assets/* --draft --verify-tag "${how[@]}" --title "Freefall Linux Edition $TAG" ;;
+            none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "Freefall Linux Edition $TAG" ;;
             *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
           esac

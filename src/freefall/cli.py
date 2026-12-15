@@ -849,6 +849,7 @@ async def _run_async(args, cfg: Config) -> int:
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
+        risk_image=cfg.risk_image,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain

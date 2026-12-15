@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import posixpath
 import sys
 import time
 from contextlib import aclosing
@@ -214,9 +215,9 @@ def _perm_checks_linux(env=None, exists=None, which=None, has_module=None) -> li
     else:
         rows.append(("Display session", "ok", session))
     runtime = env.get("XDG_RUNTIME_DIR") or ""
-    bus = bool(env.get("DBUS_SESSION_BUS_ADDRESS")) or bool(runtime and exists(os.path.join(runtime, "bus")))
+    bus = bool(env.get("DBUS_SESSION_BUS_ADDRESS")) or bool(runtime and exists(posixpath.join(runtime, "bus")))
     rows.append(("D-Bus session", "ok" if bus else "MISSING", "portals, AT-SPI, shortcuts"))
-    pipewire = bool(runtime and exists(os.path.join(runtime, "pipewire-0")))
+    pipewire = bool(runtime and exists(posixpath.join(runtime, "pipewire-0")))
     if session == "wayland":
         rows.append(("PipeWire", "ok" if pipewire else "MISSING", "Wayland screen capture"))
         portal = which("xdg-desktop-portal") is not None or any(exists(p) for p in _PORTAL_PATHS)

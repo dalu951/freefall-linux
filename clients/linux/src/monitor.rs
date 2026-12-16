@@ -8,7 +8,9 @@
 //!
 //! Wayland: a client can not see global keys. The GlobalShortcuts portal
 //! binds a stop shortcut the user confirms in the compositor; any activation
-//! stops everything at once.
+//! stops everything at once. A second shortcut is push-to-talk: down while
+//! held, up when let go. Compositors without GlobalShortcuts can fall back to
+//! reading /dev/input (`evdev`), for users in the `input` group.
 //!
 //! The OS side runs on its own thread and sends here through a channel.
 
@@ -52,6 +54,11 @@ pub fn is_xtest_device(name: &str) -> bool {
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
 
+/// Push-to-talk, bound next to the stop shortcut. The mic is open only
+/// between `PttDown` and `PttUp`.
+pub const PTT_SHORTCUT_ID: &str = "freefall-ptt";
+pub const PTT_SHORTCUT_TRIGGER: &str = "CTRL+space";
+
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signal {
@@ -60,21 +67,40 @@ pub enum Signal {
     User(UserEvent),
     /// The stop shortcut: stop everything at once.
     Stop,
+    /// The push-to-talk keys went down.
+    PttDown,
+    /// The push-to-talk keys were let go.
+    PttUp,
 }
 
+/// GlobalShortcuts `Activated`.
 pub fn shortcut_activated(id: &str) -> Option<Signal> {
-    (id == STOP_SHORTCUT_ID).then_some(Signal::Stop)
+    match id {
+        STOP_SHORTCUT_ID => Some(Signal::Stop),
+        PTT_SHORTCUT_ID => Some(Signal::PttDown),
+        _ => None,
+    }
+}
+
+/// GlobalShortcuts `Deactivated`: only push-to-talk cares (the stop already
+/// happened on the way down).
+pub fn shortcut_deactivated(id: &str) -> Option<Signal> {
+    (id == PTT_SHORTCUT_ID).then_some(Signal::PttUp)
+}
+
+/// The keys the compositor bound to shortcut `id`, if any.
+pub fn trigger_for(shortcuts: &[(String, String)], id: &str) -> Option<String> {
+    shortcuts
+        .iter()
+        .find(|(i, trigger)| i == id && !trigger.trim().is_empty())
+        .map(|(_, trigger)| trigger.trim().to_string())
 }
 
 /// The stop shortcut only counts when the compositor says which keys trigger
 /// it (`trigger_description` from BindShortcuts): a binding the user never
 /// confirmed, or one with no keys, is no way to stop the agent.
 pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
-    shortcuts
-        .iter()
-        .find(|(id, trigger)| id == STOP_SHORTCUT_ID && !trigger.trim().is_empty())
-        .map(|(_, trigger)| trigger.trim().to_string())
-        .ok_or_else(|| "the compositor bound no keys to the stop shortcut".into())
+    trigger_for(shortcuts, STOP_SHORTCUT_ID).ok_or_else(|| "the compositor bound no keys to the stop shortcut".into())
 }
 
 /// Two Escape presses at the same instant: the core arbiter's "Esc twice",
@@ -129,17 +155,33 @@ impl ChannelMonitor {
     }
 
     /// Events since the last call, for `RunHooks.user_events`. Never blocks.
+    /// Push-to-talk signals are dropped here; a caller that handles them
+    /// uses `drain_all`.
     pub fn drain(&mut self) -> Vec<UserEvent> {
+        let t = self.start.elapsed().as_secs_f64();
+        let mut out = Vec::new();
+        for s in self.drain_all() {
+            match s {
+                Signal::User(e) => out.push(e),
+                Signal::Stop => out.extend(stop_events(t)),
+                Signal::PttDown | Signal::PttUp => {}
+            }
+        }
+        out
+    }
+
+    /// Every signal since the last call, in order. Never blocks. A dead OS
+    /// side is reported once, as `Stop`.
+    pub fn drain_all(&mut self) -> Vec<Signal> {
         let mut out = Vec::new();
         loop {
             match self.rx.try_recv() {
-                Ok(Signal::User(e)) => out.push(e),
-                Ok(Signal::Stop) => out.extend(stop_events(self.start.elapsed().as_secs_f64())),
+                Ok(s) => out.push(s),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {
                         self.dead = true;
-                        out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+                        out.push(Signal::Stop);
                     }
                     break;
                 }
@@ -233,5 +275,30 @@ mod tests {
         assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")]).is_err());
         assert!(bound_trigger(&[s("other", "Ctrl+Q")]).is_err());
         assert!(bound_trigger(&[]).is_err());
+        let both = [s(STOP_SHORTCUT_ID, "Super+Escape"), s(PTT_SHORTCUT_ID, "Ctrl+Space")];
+        assert_eq!(trigger_for(&both, PTT_SHORTCUT_ID), Some("Ctrl+Space".into()));
+        assert_eq!(trigger_for(&both[..1], PTT_SHORTCUT_ID), None);
+    }
+
+    #[test]
+    fn push_to_talk_shortcut_and_drain_all() {
+        assert_eq!(shortcut_activated(PTT_SHORTCUT_ID), Some(Signal::PttDown));
+        assert_eq!(shortcut_deactivated(PTT_SHORTCUT_ID), Some(Signal::PttUp));
+        assert_eq!(shortcut_deactivated(STOP_SHORTCUT_ID), None, "a stop is not undone");
+        assert_eq!(shortcut_deactivated("other"), None);
+
+        let (mut m, tx) = ChannelMonitor::new();
+        let user = from_raw(XI_RAW_KEY_PRESS, 38, 3, &[9], &[], 0.1).unwrap();
+        for s in [Signal::PttDown, Signal::User(user), Signal::PttUp] {
+            tx.send(s).unwrap();
+        }
+        assert_eq!(m.drain_all(), vec![Signal::PttDown, Signal::User(user), Signal::PttUp]);
+        // drain() keeps its old contract: user events only, PTT dropped.
+        tx.send(Signal::PttDown).unwrap();
+        tx.send(Signal::User(user)).unwrap();
+        assert_eq!(m.drain(), vec![user]);
+        drop(tx);
+        assert_eq!(m.drain_all(), vec![Signal::Stop], "a dead OS side is a stop");
+        assert!(m.drain_all().is_empty(), "reported once");
     }
 }

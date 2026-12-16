@@ -38,6 +38,7 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod target;
+pub mod tray;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -46,6 +47,8 @@ pub mod atspi_dbus;
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
+#[cfg(target_os = "linux")]
+pub mod tray_dbus;
 #[cfg(target_os = "linux")]
 pub mod x11;
 

@@ -96,3 +96,12 @@ pub struct Backends {
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
 }
+
+/// Opens an app or a folder for `open "name"` (no input events). Optional:
+/// set it with `Client::set_launcher`; without one, acting modes refuse
+/// `open`. The session checks the target app (Private mode) and the mode
+/// before calling it; an implementation never runs a shell.
+pub trait Launcher {
+    /// Background opens without bringing anything forward; drive brings it forward.
+    fn open(&mut self, target: &str, mode: Mode) -> Result<(), String>;
+}

@@ -25,7 +25,7 @@ pub mod ev {
     pub const LIVE_STOP: &str = "live.stop";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
-    /// macOS app companion events; this skeleton does not send them yet.
+    /// Companion events: local memory as planner context, an answer to type.
     pub const MEMORY_SET: &str = "memory.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
@@ -87,8 +87,12 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
+/// Capabilities every client implements (`ax.elements` only with a bound target).
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Opt-in: the client can stream push-to-talk audio for Live.
+pub const CAP_LIVE: &str = "live";
+/// Opt-in: the client plays the agent's voice (`MediaKind::VoiceOut` frames).
+pub const CAP_VOICE_OUT: &str = "voice.out";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -184,6 +188,24 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// screen (full display) or app (Private mode: only target_app's windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureKind>,
+    /// Some(false): the brain never asks for confirmation (deny rules still
+    /// apply). Clients leave it out, so risky steps are still confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
+    /// Some(false): the user's per-app notes never reach the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_notes: Option<bool>,
+}
+
+/// `capture` in session.create.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureKind {
+    Screen,
+    App,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -252,6 +274,51 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// The target's focused element (what Space or Return would press); never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AxFocus {
+    pub role: String,
+    pub title: String,
+    /// Title and text of the dialog around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// cmd_id of the last command run when the focus was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
+}
+
+/// `task.activate`, `task.dismiss`, `task.finish`: an integer or string id.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskAction {
+    pub task_id: Value,
+}
+
+/// `memory.set`: local memory as planner context; empty clears it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MemorySet {
+    pub text: String,
+}
+
+/// `answer.insert`: type an answer into the focused field (through the brain's safety gate).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AnswerInsert {
+    pub text: String,
+}
+
+/// Longest `memory.set` / `answer.insert` text the spec allows, in characters.
+pub const MAX_TEXT_CHARS: usize = 2000;
+
+/// `live.start`. Spoken replies are opt-in: anything but `speak: Some(true)` stays silent.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speak: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -310,6 +377,9 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// Speech-to-text runs on the brain's machine; Live is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_local: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -388,6 +458,68 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SafetyOutcome {
+    Allow,
+    Confirm,
+    Block,
+}
+
+/// `computer.safety.started` / `computer.safety.finished`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    #[serde(default)]
+    pub risk: Option<f64>,
+    #[serde(default)]
+    pub outcome: Option<SafetyOutcome>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `ink.draw`: shape is circle, rect, arrow, line, text or clear.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: String,
+    pub params: Value,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveState {
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub audio_rate: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveTranscript {
+    /// user or agent.
+    pub role: String,
+    pub text: String,
+    #[serde(default, rename = "final")]
+    pub is_final: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveActivity {
+    /// user or agent.
+    pub who: String,
+    pub active: bool,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -399,6 +531,12 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    SafetyStarted(SafetyEvent),
+    SafetyFinished(SafetyEvent),
+    InkDraw(InkDraw),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
     Other(String),
 }
 
@@ -417,6 +555,12 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::SAFETY_STARTED => BrainEvent::SafetyStarted(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::SafetyFinished(data(&env)?),
+            ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

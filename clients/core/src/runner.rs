@@ -2,20 +2,28 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|guide] [--private NAME] [--seconds N]
+//!                  [--confirm] [--mode drive --allow-drive | --mode drive --yes-drive --confirm]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. A headless client denies every confirmation; `--confirm` asks them
+//! on the terminal instead (denied on timeout, Esc twice or without a TTY).
+//! Drive needs consent: `--allow-drive` asks for it on the terminal,
+//! `--yes-drive` gives it up front and only together with `--confirm`.
 
+use std::io::{BufRead, IsTerminal, Write};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::protocol::{BrainEvent, ConfirmRequest, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::ConfirmPolicy;
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -27,17 +35,31 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// Drive consent given up front (`--yes-drive`). Without it a drive run
+    /// asks on the terminal before connecting (`--allow-drive`).
+    pub drive_consent: bool,
+    /// Ask confirmations on the terminal (`--confirm`) instead of denying them.
+    pub interactive_confirm: bool,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Args {
+            brain: DEFAULT_BRAIN_URL.into(),
+            text: None,
+            mode: Mode::DryRun,
+            private: None,
+            fake: false,
+            seconds: 30,
+            drive_consent: false,
+            interactive_confirm: false,
+        }
+    }
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args {
-        brain: DEFAULT_BRAIN_URL.into(),
-        text: None,
-        mode: Mode::DryRun,
-        private: None,
-        fake: false,
-        seconds: 30,
-    };
+    let mut a = Args::default();
+    let (mut allow_drive, mut yes_drive) = (false, false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -48,20 +70,35 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--confirm" => a.interactive_confirm = true,
+            "--allow-drive" => allow_drive = true,
+            "--yes-drive" => yes_drive = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Drive needs an explicit opt-in: `--allow-drive` (asked on the
+    // terminal before connecting) or `--yes-drive` with `--confirm`, so a
+    // consent given up front still leaves every risky step to the user.
+    // TODO(drive): the drive fixes from the #55 review (held keys, takeover
+    // while a batch runs, Private-mode target checks) are tested with fakes
+    // but have not run on a real Windows desktop yet.
+    if allow_drive && yes_drive {
+        return Err("use --allow-drive or --yes-drive, not both".into());
+    }
+    if (allow_drive || yes_drive) && a.mode != Mode::Drive {
+        return Err("--allow-drive and --yes-drive go with --mode drive".into());
+    }
     if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+        if yes_drive && !a.interactive_confirm {
+            return Err("--yes-drive needs --confirm, so risky steps are still asked".into());
+        }
+        if !allow_drive && !yes_drive {
+            return Err(
+                "drive mode needs consent: add --allow-drive (asked on the terminal) or --yes-drive --confirm".into(),
+            );
+        }
+        a.drive_consent = yes_drive;
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -69,8 +106,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] \
+     [--seconds N] [--confirm] [--mode drive --allow-drive | --mode drive --yes-drive --confirm]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -167,6 +204,22 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    if a.mode == Mode::Drive {
+        // Fail closed: no terminal or no clear yes keeps drive consent off
+        // (the session then refuses every acting command).
+        cfg.drive_consent = a.drive_consent
+            || ask_tty(
+                "Freefall wants to drive this computer's real keyboard and mouse. \
+                 Esc twice stops it. Allow? [y/N] ",
+                Duration::from_secs(60),
+            );
+        if !cfg.drive_consent {
+            return Err("drive consent was not given".into());
+        }
+    }
+    if a.interactive_confirm {
+        cfg.confirm = ConfirmPolicy::Ask;
+    }
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -196,7 +249,7 @@ pub fn run_with_output(
         Some(text) => {
             c.send_text(text)?;
             let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed(), ask_confirm)
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -230,6 +283,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    mut confirm: impl FnMut(&ConfirmRequest) -> bool,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -250,6 +304,13 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
+        if let Some(req) = c.pending_confirm().cloned() {
+            let approved = confirm(&req);
+            // A late answer was already denied by the session: not an error.
+            if let Err(e) = c.reply_confirm(&req.confirm_id, approved) {
+                c.log.push(format!("confirm: {e}"));
+            }
+        }
         if let Some(BrainEvent::TaskUpdated(t)) = event {
             match t.state.as_str() {
                 "done" => return Ok(()),
@@ -268,6 +329,59 @@ fn wait_for_task<T: Transport>(
         }
     }
     Err(TASK_TIMEOUT.into())
+}
+
+/// Ask a held confirmation on the terminal, within its countdown.
+fn ask_confirm(req: &ConfirmRequest) -> bool {
+    let wait = if req.countdown_s.is_finite() && req.countdown_s > 0.0 {
+        Duration::from_secs_f64(req.countdown_s.min(120.0))
+    } else {
+        Duration::ZERO
+    };
+    ask_tty(&format!("Confirm: {} [y/N] ", req.summary), wait)
+}
+
+/// A yes/no question on the terminal. Anything but y or yes, no terminal,
+/// a closed stdin or the timeout is a no.
+fn ask_tty(question: &str, timeout: Duration) -> bool {
+    if !std::io::stdin().is_terminal() || timeout.is_zero() {
+        return false;
+    }
+    let rx = stdin_lines();
+    let Ok(rx) = rx.lock() else { return false };
+    while rx.try_recv().is_ok() {} // drop lines typed before the question
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    match rx.recv_timeout(timeout) {
+        Ok(line) => is_yes(&line),
+        Err(RecvTimeoutError::Timeout) => {
+            eprintln!("(no answer: denied)");
+            false
+        }
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
+
+fn is_yes(line: &str) -> bool {
+    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+/// One reader thread for stdin, so a question that timed out does not leave
+/// a blocked read behind that eats the next answer.
+fn stdin_lines() -> &'static Mutex<Receiver<String>> {
+    static LINES: OnceLock<Mutex<Receiver<String>>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Mutex::new(rx)
+    })
 }
 
 #[cfg(test)]
@@ -309,7 +423,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_| false);
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -329,6 +443,7 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(!parse_args(&s(&["--fake"])).unwrap().drive_consent);
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(
@@ -338,5 +453,73 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    #[test]
+    fn drive_needs_an_explicit_opt_in() {
+        // --allow-drive: consent is asked on the terminal at run time.
+        let a = parse_args(&s(&["--mode", "drive", "--allow-drive"])).unwrap();
+        assert_eq!(
+            (a.mode, a.drive_consent, a.interactive_confirm),
+            (Mode::Drive, false, false)
+        );
+        // --yes-drive only with --confirm, so risky steps are still asked.
+        assert!(parse_args(&s(&["--mode", "drive", "--yes-drive"])).is_err());
+        let a = parse_args(&s(&["--mode", "drive", "--yes-drive", "--confirm"])).unwrap();
+        assert_eq!(
+            (a.mode, a.drive_consent, a.interactive_confirm),
+            (Mode::Drive, true, true)
+        );
+        assert!(parse_args(&s(&["--mode", "drive", "--allow-drive", "--yes-drive", "--confirm"])).is_err());
+        assert!(parse_args(&s(&["--allow-drive"])).is_err());
+        assert!(parse_args(&s(&["--mode", "background", "--yes-drive", "--confirm"])).is_err());
+        let a = parse_args(&s(&["--confirm"])).unwrap();
+        assert_eq!(
+            (a.mode, a.drive_consent, a.interactive_confirm),
+            (Mode::DryRun, false, true)
+        );
+        assert!(is_yes(" Yes\n") && is_yes("y") && !is_yes("") && !is_yes("yep"));
+    }
+
+    #[test]
+    fn a_held_confirmation_is_answered_in_the_task_loop() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let mut cfg = ClientConfig::new("test");
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut c = Client::new(cfg, transport, fakes::backends(None).0);
+        let req = json!({"confirm_id": "k1", "summary": "send the mail", "countdown_s": 10});
+        brain
+            .send_text(encode(ev::CONFIRM_REQUEST, Some("s_1"), 1.0, 1, &req))
+            .unwrap();
+        let task = json!({"task_id": 1, "state": "done", "title": "t"});
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
+            .unwrap();
+        let mut asked = Vec::new();
+        let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_millis);
+        let outcome = wait_for_task(
+            &mut c,
+            Duration::from_secs(5),
+            || clock.next().unwrap_or(Duration::ZERO),
+            |r| {
+                asked.push(r.summary.clone());
+                true
+            },
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(asked, ["send the mail"]);
+        assert!(c.pending_confirm().is_none());
+        let reply = loop {
+            match brain.recv(Duration::from_millis(100)).unwrap() {
+                Some(crate::transport::Incoming::Text(t)) if t.contains("confirm.reply") => break t,
+                Some(_) => continue,
+                None => panic!("no confirm.reply"),
+            }
+        };
+        assert!(reply.contains(r#""approved":true"#), "{reply}");
     }
 }

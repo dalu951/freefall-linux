@@ -38,16 +38,38 @@ consent flow, so the headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux                       # GUI (built with the `gui` feature), manages its own brain
+freefall-linux --gui [--smoke]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME|pid:N]
+               [--confirm] [--allow-drive | --yes-drive]
+freefall-linux --stop | --toggle | --ptt-start | --ptt-stop | --ptt-toggle   # to the running app over D-Bus
 ```
+
+`--mode drive` alone is refused. Add `--allow-drive` to agree on the terminal, or `--yes-drive` together with
+`--confirm`, so each risky action is still asked on the terminal. Without a terminal the answer is no.
+
+Linux app modules, all pure logic tested on any OS:
+
+| Module | What it does |
+|---|---|
+| `gui` (`gui` feature, gtk4 0.11, GTK 4.14) | control window, Drive consent, confirmation countdown (60 s then deny), settings, onboarding |
+| `ui_state` | the reducer behind the GUI: phases, consent lifecycle, confirmations, push-to-talk |
+| `tray`, `tray_dbus` | StatusNotifierItem + dbusmenu tray, notifications |
+| `ipc` | `ai.freefall.LinuxControl` on the session bus for the quick commands |
+| `secrets` | provider keys in the Secret Service keyring; values redacted and wiped |
+| `brain_proc`, `settings` | managed brain (`freefall serve`, log at `$XDG_STATE_HOME/freefall/brain.log`), non-secret settings at `$XDG_CONFIG_HOME/freefall/linux-app.json` |
+| `audio`, `pw_audio`, `audio_cmd`, `voice_session` | push-to-talk at 24 kHz PCM16 mono through PipeWire (fallback parec/arecord); the mic exists only while talking; 120 s cap |
+| `launcher` | `open` for user folders and `.desktop` apps without a shell; refused in dry run |
+| `input`, `keysyms` | drive safety: modifier guard, on-target check, release everything on any error |
+| `evdev`, `evdev_monitor` | read-only stop and push-to-talk fallback for members of the `input` group |
 
 | Part | X11 | Wayland |
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
+| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew every rectangle of it after the client asked it to repaint (the server's own initial report never counts); a new pixmap on redirect, map or resize starts over | ScreenCast portal, window source (the compositor streams that one window) |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
-| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
+| Drive mode (after consent) | XTest (refused while the user holds a modifier; Private: on-target check) | RemoteDesktop portal (restore token for full screen; Private: on-target check) |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a

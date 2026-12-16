@@ -142,7 +142,9 @@ jobs:
   # speech-to-text, to keep the job short). Linux only, so no make target.
   linux-e2e:
     name: linux-e2e
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 like the release build: the client must run on its glibc
+    # (2.39), and ubuntu-latest now has a newer one.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

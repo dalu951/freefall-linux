@@ -28,6 +28,7 @@
 //! mapping, portal parsing) are pure and tested on any OS.
 
 pub mod atspi;
+pub mod audio;
 pub mod ax;
 pub mod display;
 pub mod input;
@@ -44,9 +45,13 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod audio_cmd;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pw_audio;
 #[cfg(target_os = "linux")]
 pub mod tray_dbus;
 #[cfg(target_os = "linux")]

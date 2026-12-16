@@ -132,8 +132,9 @@ def inside(rect, x, y) -> bool:
     return l <= x <= r and t <= y <= b
 
 
-def gui360(max_cands: int, rng) -> dict[str, list]:
-    files = sorted(glob.glob(str(DATASETS / "gui360" / "*" / "data" / "**" / "*.jsonl"), recursive=True))
+def gui360(max_cands: int, rng, files: list[str] | None = None) -> dict[str, list]:
+    if files is None:
+        files = sorted(glob.glob(str(DATASETS / "gui360" / "*" / "data" / "**" / "*.jsonl"), recursive=True))
     out = {"train": [], "test": []}
     skipped = 0
     for f in files:
@@ -280,12 +281,13 @@ def osworld(max_cands: int, rng) -> dict[str, list]:
 EL_RE = re.compile(r'^#(\d+) (.+?)(?: "(.*?)")?(?: = "(.*?)")?(?: \(disabled\))? @')
 
 
-def freefall(max_cands: int, rng) -> dict[str, list]:
-    out = {"test": []}
-    for f in sorted(glob.glob(str(HOME / ".freefall" / "training" / "*" / "examples.jsonl"))):
-        for line in open(f, encoding="utf-8"):
-            r = json.loads(line)
-            if r.get("kind") != "turn":
+def _freefall_runs(root: Path, src: str, max_cands: int, rng, app_of, split_fn, only_done: bool):
+    out: dict[str, list] = {}
+    for f in sorted(glob.glob(str(root / "*" / "examples.jsonl"))):
+        rows = [json.loads(line) for line in open(f, encoding="utf-8")]
+        status = {str(r.get("run")): r.get("status") for r in rows if r.get("kind") == "run"}
+        for r in rows:
+            if r.get("kind") != "turn" or (only_done and status.get(str(r.get("run"))) != "done"):
                 continue
             u = r["user"]
             els = {}
@@ -296,12 +298,14 @@ def freefall(max_cands: int, rng) -> dict[str, list]:
             m = re.search(r"Confirmed commands: (.*)", u)
             history = []
             if m and m[1].strip() != "none":
-                history = [h.strip() for h in re.findall(r'(press "[^"]*"|press #\d+|type #\d+ "[^"]*"|done "[^"]*")', m[1])]
+                history = [h.strip() for h in re.findall(r'(press "[^"]*"|press #\d+|type #\d+ "[^"]*"|focus #\d+|done "[^"]*"|press [a-z0-9+]+)', m[1])]
+
             def norm(cmd):
                 cmd = cmd.strip()
-                m = re.match(r'press #(\d+)$', cmd)
-                if m and m[1] in els and els[m[1]][0]:
-                    n, role = els[m[1]]; return el_cmd("type into" if role in TYPEABLE else "press", n, role)
+                m = re.match(r'(press|focus|type) #(\d+)', cmd)
+                if m and m[2] in els and els[m[2]][0]:
+                    n, role = els[m[2]]
+                    return el_cmd("type into" if (role in TYPEABLE or m[1] != "press") else "press", n, role)
                 m = re.match(r'press "(.*)"$', cmd)
                 if m:
                     for n, role in els.values():
@@ -313,25 +317,46 @@ def freefall(max_cands: int, rng) -> dict[str, list]:
                 if m:
                     return cmd
                 return None
+
             hist = [norm(h) or h for h in history]
             cands = list(element_cands(list(els.values())).values())
+            group = f"{Path(f).parent.name}:{r.get('run')}"
+            split = split_fn(r["task"])
             for cmd in r["response"].splitlines():
                 gold = norm(cmd)
-                if gold:
-                    ex = finish("freefall", "test", f"{Path(f).parent.name}:{r.get('run')}", r["task"], "Taschenrechner",
-                                hist, cands, gold, rng, max_cands)
+                if gold and (not hist or hist[-1] != gold or not gold.startswith("type into")):
+                    ex = finish(src, split, group, r["task"], app_of(r["task"]), hist, cands, gold, rng, max_cands)
                     if ex:
-                        out["test"].append(ex)
+                        out.setdefault(split, []).append(ex)
                 hist.append(gold or cmd.strip())
-    print(f"freefall: {len(out['test'])} test steps", file=sys.stderr)
+    print(f"{src}: " + ", ".join(f"{len(v)} {k}" for k, v in out.items()), file=sys.stderr)
     return out
+
+
+def freefall(max_cands: int, rng) -> dict[str, list]:
+    """The user's own runs (~/.freefall/training): test only."""
+    return _freefall_runs(HOME / ".freefall" / "training", "freefall", max_cands, rng,
+                          lambda t: "Taschenrechner", lambda t: "test", only_done=False)
+
+
+def bench(max_cands: int, rng) -> dict[str, list]:
+    """Runs collected on the hidden test display (scripts in ~/.freefall/decider/bench):
+    successful runs only, split by task text (25 % test)."""
+    b = HOME / ".freefall" / "decider" / "bench"
+    apps = {}
+    if (b / "collect.jsonl").exists():
+        for line in open(b / "collect.jsonl", encoding="utf-8"):
+            c = json.loads(line)
+            apps[c["task"]] = {"rechner": "Rechner", "formular": "Formular", "aufgaben": "Aufgaben"}.get(c["app"], c["app"])
+    return _freefall_runs(b / "data" / "training", "bench", max_cands, rng,
+                          lambda t: apps.get(t, "?"), lambda t: split_of(t, 0.25), only_done=True)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(HOME / ".freefall" / "decider" / "data"))
     ap.add_argument("--max-cands", type=int, default=96)
-    ap.add_argument("--only", default="gui360,osworld,freefall")
+    ap.add_argument("--only", default="gui360,osworld,freefall,bench")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     rng = random.Random(7)

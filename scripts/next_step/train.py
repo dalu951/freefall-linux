@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--max-len", type=int, default=1280)
     ap.add_argument("--max-train", type=int, default=0)
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--init", default="", help="start from this checkpoint (model.pt)")
     ap.add_argument("--zero-shot", action="store_true", help="evaluate the untrained head (sanity floor)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
@@ -103,7 +104,9 @@ def main():
 
     tok, model = load_base(a.device)
     ckpt = out / "model.pt"
-    if a.eval_only and ckpt.exists():
+    if a.init:
+        model.load_state_dict(torch.load(a.init, map_location=a.device))
+    elif a.eval_only and ckpt.exists():
         model.load_state_dict(torch.load(ckpt, map_location=a.device))
 
     if not a.eval_only and not a.zero_shot:

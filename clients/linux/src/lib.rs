@@ -45,6 +45,7 @@ pub mod settings;
 pub mod target;
 pub mod tray;
 pub mod ui_state;
+pub mod voice_session;
 pub mod windows;
 
 #[cfg(target_os = "linux")]

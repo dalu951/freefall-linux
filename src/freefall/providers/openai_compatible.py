@@ -44,6 +44,10 @@ class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
     vendor = "openai-compatible"
+    # Servers behind this API (vLLM, llama.cpp, NInfer, Ollama) keep a prompt
+    # prefix cache: a prompt start sent ahead (Brain.prewarm) makes the next
+    # request with it quick.
+    prefix_cache = True
 
     def __init__(
         self, model: str, api_key: str | None, base_url: str, vendor: str | None = None, think_off: bool = False

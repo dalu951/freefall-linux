@@ -327,6 +327,7 @@ def build_context_blocks(
     app_notes: tuple[str, list[str]] | None = None,
     stable_first: bool = False,
     examples: list[str] | None = None,
+    element_changes: list[str] | None = None,
 ) -> list[str]:
     """The user message of one planner turn, in blocks. `stable_first` puts
     the parts that rarely change first, each its own block: the hints, then
@@ -381,6 +382,15 @@ def build_context_blocks(
         lines = [*examples, *lines]
     if not stable_first:
         lines.extend(table)
+    if element_changes is not None:
+        # The table above is the run's first one (the server keeps it cached);
+        # what differs on the screen now follows here.
+        lines.append(
+            "Elements now differ from the list above in these lines (new or changed; others unchanged):"
+            if element_changes
+            else "Elements: unchanged since the list above."
+        )
+        lines.extend(element_changes)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:

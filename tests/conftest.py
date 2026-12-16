@@ -143,3 +143,5 @@ def _no_task_examples_from_the_users_data_dir(monkeypatch: pytest.MonkeyPatch):
     import freefall.server.session as session
 
     monkeypatch.setattr(session, "shared_task_examples", lambda *a, **k: None)
+    # Nor the user's learned runs (macros.jsonl): never read or written in tests.
+    monkeypatch.setattr(session.Macros, "in_data_dir", staticmethod(lambda *a, **k: None))

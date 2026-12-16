@@ -132,6 +132,14 @@ GERMAN_HINT = re.compile(
     re.I,
 )
 TRANSLATE_WAIT_S = 3.0
+# Text-first runs send the element table of the first turn and, after it, only
+# the lines that changed; past this share of changed lines the new table is
+# sent whole and becomes the base.
+MAX_CHANGED_SHARE = 0.4
+# How long a text-first turn waits for the app's first element table.
+FIRST_TABLE_WAIT_S = 2.0
+# How long a turn waits for the warm-up the last turn sent.
+WARM_WAIT_S = 2.0
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -251,6 +259,7 @@ class Brain:
         app_notes=None,
         training=None,
         task_examples=None,
+        macros=None,
     ):
         self.provider = provider
         # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
@@ -260,6 +269,14 @@ class Brain:
         self.app_notes = app_notes
         # Solved steps from similar tasks (task_examples.TaskExamples); None = off.
         self.task_examples = task_examples
+        # Learned runs (macros.Macros): a task that worked before plays back
+        # its action lines as the first turn. macro_scope: the app and mode.
+        self.macros = macros
+        self.macro_scope = ""
+        self._macro: list[str] | None = None
+        self._base_table: list[str] | None = None  # text-first runs: the table the prompt starts with
+        self._warmed_head = ""  # the prompt start last sent ahead (_warm)
+        self._warming: asyncio.Future | None = None
         self._examples_query = ""  # the task in English for matching (set per run)
         self._translating = None
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -1038,13 +1055,30 @@ class Brain:
                 self._log("task_examples_error", error=f"{type(exc).__name__}"[:100])
             self._translating = None
             self._log("task_examples_wait", ms=round(1000 * (self.clock.now() - t0)))
+        if self._warming is not None:
+            # The warm-up sent after the last turn: this turn starts with the
+            # same prompt start, so it is quick once that is in the cache.
+            try:
+                await asyncio.wait_for(asyncio.shield(self._warming), WARM_WAIT_S)
+            except Exception:
+                pass
+            self._warming = None
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if self.elements is None:
+            self.table = None
+        elif self.cfg.text_first:
+            # Text-first turns act only through the table: wait for the first one.
+            first = not getattr(self.elements, "received", 1)
+            self.table = await self.elements.wait_for(
+                frame.seq, frame.width, frame.height, timeout=FIRST_TABLE_WAIT_S if first else 0.3, first=True
+            )
+        else:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1093,7 +1127,12 @@ class Brain:
             stable_first=self.cfg.text_first,
             examples=self._examples_for(turn),
         )
-        context = "\n".join(b for b in build_context_blocks(**parts) if b)
+        if self.cfg.text_first and parts["elements"] is not None:
+            parts["elements"], parts["element_changes"] = self._element_diff(parts["elements"])
+        blocks = build_context_blocks(**parts)
+        context = "\n".join(b for b in blocks if b)
+        # The prompt start that stays the same for the rest of this run.
+        head = "\n".join(b for b in blocks[:-1] if b) + "\n" if self.cfg.text_first and len(blocks) > 1 else ""
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
@@ -1165,7 +1204,12 @@ class Brain:
         )
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        if turn == 1 and self._macro:
+            # A learned run: its lines now, the model takes over from turn 2.
+            self._log("macro_replay", lines=len(self._macro))
+            stream = replay("\n".join(self._macro) + "\n")
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1258,6 +1302,9 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
+        if head and head != self._warmed_head and not stopped and getattr(self.provider, "prefix_cache", False):
+            # Keep this run's prompt start in the server's cache for the next turns.
+            self._warming = asyncio.ensure_future(self._warm(prompt, head))
         if self.training is not None and self._train_turn is not None:
             t_turn, t_system, t_user, t_images = self._train_turn
             self._train_turn = None
@@ -1396,6 +1443,24 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _element_diff(self, lines: list[str]) -> tuple[list[str], list[str] | None]:
+        """(table, changes) for a turn of a text-first run: the run's base
+        table and the lines that differ from it now, so the prompt's start
+        stays the cached one; or this table and no changes when it is the
+        first, or when too much changed (it becomes the new base)."""
+        base = self._base_table
+        if base is not None:
+            known = set(base)
+            changes = [line for line in lines if line not in known]
+            ids = {line.split(" ", 1)[0] for line in lines}
+            gone = [line.split(" ", 1)[0] for line in base if line.split(" ", 1)[0] not in ids]
+            if gone:
+                changes.append("Gone: " + ", ".join(gone[:40]))
+            if len(changes) <= max(4, len(lines) * MAX_CHANGED_SHARE):
+                return base, changes
+        self._base_table = lines
+        return lines, None
+
     def _system_prompt(self, elements: bool) -> str:
         return system_prompt(
             self.space,
@@ -1416,7 +1481,7 @@ class Brain:
         the first command comes about a second sooner. Background mode on
         Linux (text_first) with an element table only; never fails a task:
         True when it was sent."""
-        if not self.cfg.text_first or self.cfg.guide:
+        if not self.cfg.text_first or self.cfg.guide or not getattr(self.provider, "prefix_cache", False):
             return False
         frame = self.ring.newest()
         table = self.elements.for_frame(frame.width, frame.height) if self.elements and frame else None
@@ -1436,14 +1501,16 @@ class Brain:
             elements_truncated=table.truncated,
             stable_first=True,
         )
-        # The turn's text starts with exactly these blocks and a newline. One
-        # output token: a server may skip the prompt for none (NInfer does).
-        head = "\n".join(b for b in blocks[:-1] if b) + "\n"
+        # The turn's text starts with exactly these blocks and a newline.
+        return await self._warm(self._system_prompt(True), "\n".join(b for b in blocks[:-1] if b) + "\n")
+
+    async def _warm(self, prompt: str, head: str) -> bool:
+        """Have the planner's server process this prompt start (one output
+        token: a server may skip the prompt for none, NInfer does)."""
         try:
-            async for _ in self.provider.stream(
-                [Message("system", self._system_prompt(True)), Message("user", head)], max_tokens=1
-            ):
+            async for _ in self.provider.stream([Message("system", prompt), Message("user", head)], max_tokens=1):
                 pass
+            self._warmed_head = head
             return True
         except Exception as exc:  # a warm-up only: the task's own turn still runs
             self._log("prewarm_error", error=type(exc).__name__)
@@ -1451,7 +1518,9 @@ class Brain:
 
     def _examples_for(self, turn: int) -> list[str]:
         """Text examples for this turn: solved steps of similar tasks, or none."""
-        if self.task_examples is None or self.cfg.guide:
+        if self.task_examples is None or self.cfg.guide or self.cfg.text_first:
+            # Not in text-first (background) turns: the examples click at
+            # screen positions, these press listed elements by name.
             return []
         query = self._examples_query if self._examples_query else self.task
         picked = self.task_examples.for_task(query, turn=turn)
@@ -1551,7 +1620,13 @@ class Brain:
         self.task = task
         self._examples_query = task
         self._translating = None
-        if self.task_examples is not None and not self.cfg.guide:
+        self._base_table = None
+        self._macro = (
+            self.macros.get(task, self.macro_scope)
+            if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
+            else None
+        )
+        if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
             self._translating = asyncio.ensure_future(self._english(task))
         if self.training is not None:
@@ -1712,12 +1787,25 @@ class Brain:
             commands=result.commands,
             error=result.error,
         )
+        if self.macros is not None and result.status == "done" and not (self.cfg.guide or self.cfg.dry_run):
+            lines = [c.removesuffix(" (ok)") for c in self.confirmed if c.endswith(" (ok)")]
+            lines = [line for line in lines if not line.startswith(("done", "say", "note", "task"))]
+            try:
+                if self.macros.learn(task, self.macro_scope, lines):
+                    self._log("macro_learned", lines=len(lines))
+            except OSError as exc:
+                self.print(f"macro not written: {exc}")
         if self.training is not None:
             try:
                 self.training.finish(result.status, result.summary, turn, result.verified_p, self.confirmed)
             except OSError as exc:
                 self.print(f"training record not written: {exc}")
         return result
+
+
+async def replay(text: str):
+    """A learned run's lines as a model stream."""
+    yield text
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

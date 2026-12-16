@@ -60,6 +60,9 @@ pub enum Signal {
     User(UserEvent),
     /// The stop shortcut: stop everything at once.
     Stop,
+    /// The push-to-talk chord went down / was let go.
+    PttDown,
+    PttUp,
 }
 
 pub fn shortcut_activated(id: &str) -> Option<Signal> {
@@ -135,6 +138,7 @@ impl ChannelMonitor {
             match self.rx.try_recv() {
                 Ok(Signal::User(e)) => out.push(e),
                 Ok(Signal::Stop) => out.extend(stop_events(self.start.elapsed().as_secs_f64())),
+                Ok(Signal::PttDown | Signal::PttUp) => {}
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {

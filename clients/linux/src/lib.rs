@@ -31,11 +31,13 @@ pub mod atspi;
 pub mod ax;
 pub mod display;
 pub mod input;
+pub mod ipc;
 pub mod keysyms;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod secrets;
 pub mod target;
 pub mod windows;
 

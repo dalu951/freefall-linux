@@ -104,6 +104,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "data_dir",
         "runs_dir",
         "log_sessions",
+        "record_training",
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
@@ -267,6 +268,9 @@ class Config:
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
+    # serve: keep each planner turn (screenshot, prompt, answer) and how the
+    # run ended under data_dir/training, as local fine-tuning examples. Off.
+    record_training: bool = False
     data_dir: str = str(Path.home() / ".freefall")
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
     # model only for the app they are written for. False: never sent. A

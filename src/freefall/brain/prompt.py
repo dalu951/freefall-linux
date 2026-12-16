@@ -111,6 +111,13 @@ SYSTEM_PROMPT = _platform_prompt()
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
+# The Linux app (clients/linux/src/launcher.rs) starts apps from their
+# .desktop entries: one line, no app search, no Enter on an unknown focus
+# (which the gate asks about on Wayland, where focus is not readable).
+_LINUX_SEARCH_LINE = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_LINUX_OPEN_LINES = """- To open or switch to an app, write open "Name" with the app's name as the system shows it (open "Taschenrechner", open "Firefox", open "Dateien"), or a folder (open "Downloads"). It starts the app directly: never use the app search (win, then typing) for that.
+- Use ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch windows."""
+LINUX_OPEN_COMMAND_LINE = 'open "Name"               (open an app or folder, or switch to an app: open "Firefox")\n'
 OPEN_COMMAND_LINE = (
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
@@ -262,6 +269,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if app_client and not guide and platform == "linux":
+        prompt = prompt.replace(_LINUX_SEARCH_LINE, _LINUX_OPEN_LINES).replace(
+            "wait MS ", LINUX_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

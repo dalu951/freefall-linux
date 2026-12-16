@@ -148,3 +148,25 @@ def test_the_brain_names_the_element_under_a_pixel_click():
     assert brain._under(parse_line('type "x"')) == ""
     brain.table = None
     assert brain._under(parse_line("click 70 74")) == ""
+
+
+def test_a_clear_display_button_is_not_a_delete_button():
+    # GNOME Calculator's C says "Die Anzeige löschen [Escape]" (clear the
+    # display). Live on Linux the floor asked for it, so "rechne 12 plus 7"
+    # stopped at the first key. Deleting saved things still asks.
+    table = parse_table(
+        payload(
+            el(1, "button", "C", 0, 0, label="Die Anzeige löschen [Escape]"),
+            el(2, "button", "Löschen", 30, 0, label="Alle Einträge löschen"),
+            el(3, "button", "X", 60, 0, label="Anzeige löschen und Konto löschen"),
+            size=(100, 100),
+        )
+    )
+
+    def floor(line):
+        cmd = parse_line(line, width=100, height=100, elements=table)
+        return SafetyGate.floor(cmd)
+
+    assert floor("press #1") == ""
+    assert floor("press #2").startswith("target is")
+    assert floor("press #3").startswith("target is")

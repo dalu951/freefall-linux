@@ -161,6 +161,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    # Live mode clicks at the centre: an element without a position (full
+    # screen on Wayland) is no click target.
+    candidates = [c for c in candidates if c.get("w", 0) > 0 and c.get("h", 0) > 0]
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:

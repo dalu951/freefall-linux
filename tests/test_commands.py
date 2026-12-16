@@ -102,3 +102,13 @@ def test_leaked_tool_call_blocks_are_not_commands():
     cmds = [p for p in parse_all(text, width=1280, height=720) if isinstance(p, Command)]
     assert [c.raw for c in cmds] == ['type "rechner"', "press return"]
     assert cmds[0].args["text"] == "rechner"
+
+
+def test_linux_app_prompt_opens_apps_directly():
+    from freefall.brain.prompt import system_prompt
+
+    p = system_prompt(app_client=True, platform="linux")
+    assert 'open "Name"' in p and 'open "Taschenrechner"' in p
+    assert "to open the app search" not in p
+    # The terminal runner has no launcher: it keeps the app search.
+    assert "to open the app search" in system_prompt(app_client=False, platform="linux")

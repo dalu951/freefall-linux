@@ -109,6 +109,17 @@ pub struct Real {
     pub monitor: Option<ChannelMonitor>,
     /// Hold this until the session ends.
     pub keep_alive: KeepAlive,
+    /// Full screen with the active app's elements (AT-SPI reachable and not
+    /// turned off with FREEFALL_FULLSCREEN_AX=0): set `ax_full_screen`.
+    pub ax_full_screen: bool,
+}
+
+/// Full screen reads the active app's elements unless FREEFALL_FULLSCREEN_AX=0.
+pub fn full_screen_ax_wanted(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    !matches!(
+        env("FREEFALL_FULLSCREEN_AX").as_deref().map(str::trim),
+        Some("0" | "off" | "false" | "no")
+    )
 }
 
 /// A started monitor whose guard must outlive the session: the guard goes
@@ -212,6 +223,11 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        ax_full_screen: real.ax_full_screen,
+        // As in the window: `open "Name"` starts apps from .desktop entries.
+        launcher: AppLauncher::desktop()
+            .ok()
+            .map(|l| Box::new(l) as Box<dyn freefall_client_core::backend::Launcher>),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -376,8 +392,12 @@ mod linux {
                 atspi_dbus::DbusSource::connect()
                     .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
             ),
+            // Full screen: the active app's elements, when the bus is there.
+            None if full_screen_ax_wanted(&|k| std::env::var(k).ok()) => atspi_dbus::DbusSource::connect().ok(),
             None => None,
         };
+        let ax_full_screen = private.is_none() && atspi.is_some();
+        let no_positions = ax_full_screen && server == DisplayServer::Wayland;
         match server {
             DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
             DisplayServer::X11 => {
@@ -401,13 +421,14 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, no_positions),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     keep_alive,
+                    ax_full_screen,
                 })
             }
             DisplayServer::Wayland => {
@@ -442,21 +463,26 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, no_positions),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     keep_alive,
+                    ax_full_screen,
                 })
             }
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
+    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, no_positions: bool) -> Box<dyn Accessibility> {
         match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
+            Some(src) => {
+                let mut ax = ax::AtspiAx::new(src, Box::new(ProcProbe));
+                ax.no_positions = no_positions;
+                Box::new(ax)
+            }
             None => Box::new(NoAccessibility),
         }
     }

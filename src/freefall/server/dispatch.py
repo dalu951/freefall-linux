@@ -18,6 +18,8 @@ from ..safety.gate import MODIFIER_KEYS, SafetyGate
 def target(cmd, frame):
     if cmd.verb in ELEMENT_REF_VERBS:
         el = cmd.args["element"]
+        if el["w"] <= 0 or el["h"] <= 0:
+            return None  # no position known (full screen on Wayland)
         return dict(x=el["x"] + el["w"] // 2, y=el["y"] + el["h"] // 2, display=frame.meta.get("display", 0))
     if cmd.verb not in COORD_VERBS:
         return None

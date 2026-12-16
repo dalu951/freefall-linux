@@ -14,6 +14,11 @@ pub struct AtspiAx<S: Source> {
     /// Objects behind the last tree read (the session re-reads right before acting).
     listed: Vec<Listed>,
     last_target: Option<TargetBinding>,
+    /// Full screen on Wayland: AT-SPI extents are window-relative there (no
+    /// client knows where a window sits), so they would put elements in the
+    /// wrong place of a full-screen frame. Elements then carry no position:
+    /// they are pressed by name (`press #N`), never matched to a pixel click.
+    pub no_positions: bool,
 }
 
 impl<S: Source> AtspiAx<S> {
@@ -23,13 +28,22 @@ impl<S: Source> AtspiAx<S> {
             probe,
             listed: Vec::new(),
             last_target: None,
+            no_positions: false,
         }
     }
 }
 
 impl<S: Source> Accessibility for AtspiAx<S> {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        let (mut roots, mut listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        if self.no_positions {
+            fn clear(n: &mut AxNode) {
+                n.rect = [0, 0, 0, 0];
+                n.children.iter_mut().for_each(clear);
+            }
+            roots.iter_mut().for_each(clear);
+            listed.iter_mut().for_each(|l| l.rect = [0, 0, 0, 0]);
+        }
         self.listed = listed;
         self.last_target = Some(target);
         Ok(roots)
@@ -40,6 +54,22 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             return Err("stale_target".into());
         }
         let rect = [element.x, element.y, element.w, element.h];
+        if self.no_positions {
+            // Without positions only role and names tell elements apart: two
+            // alike ("OK" twice) and neither is pressed.
+            let alike = self
+                .listed
+                .iter()
+                .filter(|l| {
+                    l.role == element.role
+                        && l.title.as_ref() == element.title.as_ref()
+                        && l.label.as_ref() == element.label.as_ref()
+                })
+                .count();
+            if alike > 1 {
+                return Err("bad_command: several elements have this name; click it instead".into());
+            }
+        }
         let found = atspi::find(
             &self.listed,
             &element.role,
@@ -55,6 +85,10 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
         }
+    }
+
+    fn active_target(&mut self) -> Option<TargetBinding> {
+        atspi::active_app(&mut self.src, self.probe.as_ref())
     }
 }
 

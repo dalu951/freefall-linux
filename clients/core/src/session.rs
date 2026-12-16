@@ -21,6 +21,10 @@ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::settle::{self, Outcome, Timing};
 use crate::transport::{Incoming, Transport};
 
+/// How long `open` waits for the opened app's window to become active
+/// (full screen with element tables only).
+const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.1".
@@ -36,6 +40,10 @@ pub struct ClientConfig {
     pub live: bool,
     /// Declare `voice.out` and queue the agent's voice for playback. Off by default.
     pub voice_out: bool,
+    /// Full screen: send the element table of the app whose window is active
+    /// (`Accessibility::active_target`), so the brain presses by name and
+    /// knows the focused field. Off by default: full screen reads no tree.
+    pub ax_full_screen: bool,
 }
 
 impl ClientConfig {
@@ -49,6 +57,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             live: false,
             voice_out: false,
+            ax_full_screen: false,
         }
     }
 }
@@ -79,7 +88,7 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
+    tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
@@ -158,6 +167,16 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    /// Whose elements the table shows: the bound target, or in full screen
+    /// with `ax_full_screen` the app whose window is active.
+    fn table_target(&mut self) -> Option<TargetBinding> {
+        match self.binding() {
+            Some(t) => Some(t),
+            None if self.cfg.ax_full_screen => self.b.ax.active_target(),
+            None => None,
+        }
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -169,8 +188,8 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
-        if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        if target_app.is_some() || self.cfg.ax_full_screen {
+            capabilities.push(CAPABILITIES[1].to_string()); // element tables: a bound target, or the active app
         }
         if self.cfg.live {
             capabilities.push(CAP_LIVE.to_string());
@@ -273,7 +292,7 @@ impl<T: Transport> Client<T> {
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.binding() {
+        if let Some(target) = self.table_target() {
             self.send_table(target, seq, plan.region, size)?;
         }
         Ok(true)
@@ -283,7 +302,8 @@ impl<T: Transport> Client<T> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+            && let Some((table, t, _)) = self.tables.back()
+            && *t == target
         {
             let table = table.clone();
             return self.send(
@@ -300,7 +320,7 @@ impl<T: Transport> Client<T> {
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        self.tables.push_back((table.clone(), target, elements.clone()));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
@@ -399,7 +419,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, _, m)| *m)) {
+                let (elements, frame) = match (self.table_target(), self.frames.back().map(|(_, _, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -619,15 +639,32 @@ impl<T: Transport> Client<T> {
         let mode = self.cfg.mode;
         match self.launcher.as_mut() {
             Some(l) => {
+                // Full screen with element tables: the next table follows the
+                // active app, so wait (bounded) until the opened app takes
+                // over. Otherwise the brain's next turn sees the old app's
+                // elements, or none while the new window is still mapping.
+                let watch = self.cfg.ax_full_screen && self.cfg.mode != Mode::DryRun;
+                let before = if watch { self.b.ax.active_target() } else { None };
                 l.open(name, mode)?;
-                Ok(json!({ "via": "workspace" }))
+                let mut switched = false;
+                if watch {
+                    let end = Instant::now() + OPEN_ACTIVATE_WAIT;
+                    while Instant::now() < end && !self.stopped {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let now = self.b.ax.active_target();
+                        if now.is_some() && now != before {
+                            switched = true;
+                            break;
+                        }
+                    }
+                }
+                Ok(json!({ "via": "workspace", "activated": switched }))
             }
             None => Err("bad_command: this client cannot open apps or folders yet".into()),
         }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -636,7 +673,20 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        if self.binding().is_none() && !self.cfg.ax_full_screen {
+            return Err("no_target_app".into());
+        }
+        let (target, table) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .map(|(_, t, els)| (*t, els.clone()))
+            .ok_or("stale_target")?;
+        // The table's app must still be the bound target (private) or the
+        // active one (full screen): a window switch makes the table stale.
+        if self.binding().is_none() && self.b.ax.active_target() != Some(target) {
+            return Err("stale_target".into());
+        }
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, _, m)| *m).ok_or("no_frame_mapping")?;

@@ -238,6 +238,8 @@ fn xvfb_end_to_end() {
         let hooks = RunHooks {
             target: real.target.unwrap_or(FAKE_TARGET),
             user_events: freefall_linux::user_monitor(monitor),
+            launcher: None,
+            ax_full_screen: false,
         };
         let out = runner::run_with(freefall_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());

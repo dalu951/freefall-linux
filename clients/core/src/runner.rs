@@ -163,6 +163,11 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Opens apps and folders for `open "Name"` (the OS's launcher). None:
+    /// the session refuses `open`.
+    pub launcher: Option<Box<dyn crate::backend::Launcher>>,
+    /// Full screen: send the active app's elements (`ClientConfig::ax_full_screen`).
+    pub ax_full_screen: bool,
 }
 
 impl RunHooks {
@@ -171,6 +176,8 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            launcher: None,
+            ax_full_screen: false,
         }
     }
 }
@@ -204,6 +211,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.ax_full_screen = hooks.ax_full_screen;
     if a.mode == Mode::Drive {
         // Fail closed: no terminal or no clear yes keeps drive consent off
         // (the session then refuses every acting command).
@@ -241,6 +249,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(l) = hooks.launcher {
+        c.set_launcher(l);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;

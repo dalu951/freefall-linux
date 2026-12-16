@@ -108,7 +108,9 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
-            out.append(f"{line} @{cx},{cy}")
+            # No size: the client knows no position (full screen on Wayland,
+            # where AT-SPI extents are window-relative). Pressed by name only.
+            out.append(line if el["w"] <= 0 and el["h"] <= 0 else f"{line} @{cx},{cy}")
         return out
 
     def state_text(self, limit: int = 40) -> str:
@@ -150,8 +152,11 @@ def parse_table(data: dict) -> ElementTable:
         if n is None or n < 1 or role is None or None in box or n in out:
             raise ValueError("invalid element")
         x, y, ew, eh = box
-        if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
+        positionless = box == [0, 0, 0, 0]
+        if not positionless and (ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h)):
             continue  # not on the frame: the model cannot see it, so it does not get it
+        # All zero: the client lists the active app's elements but knows no
+        # position (full screen on Wayland). Pressed by name; never under a point.
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
         for k in TEXT_KEYS:
             v = _clean_text(e.get(k))

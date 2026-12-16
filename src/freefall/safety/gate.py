@@ -403,6 +403,21 @@ FLOOR_NAME = re.compile(
     r"mit (?:google|apple|microsoft|facebook|github) (?:fortfahren|anmelden)|"
     r"\bauthori[sz]e|autorisier|zugriff erlauben|allow access|grant access"
 )
+# A control that only clears what is typed or shown (a calculator's C, "Die
+# Anzeige löschen"): "löschen" or "clear" here deletes no saved data, so the
+# word alone does not make the floor ask. The whole name must say so; the
+# decider still scores the action, and every other floor rule still holds.
+CLEARS_INPUT = re.compile(
+    r"^(?:die |the )?(?:anzeige|eingabe|suchfeld|suche|display|entry|input|search(?: field)?)\s+"
+    r"(?:loschen|leeren|clear)\b[^a-z]*(?:\[[^\]]*\])?\s*$|"
+    r"^clear (?:the )?(?:display|entry|input|search(?: field)?)\b[^a-z]*(?:\[[^\]]*\])?\s*$"
+)
+
+
+def clears_input(text: str) -> bool:
+    return any(CLEARS_INPUT.search(r.strip()) for r in readings(text))
+
+
 # A price on a button or menu item (Leihen 3,99 €, Donate $10): it pays.
 PRICE = re.compile(r"\d[\d.,]*\s*(?:€|\$|£|eur\b|usd\b|chf\b)|(?:€|\$|£)\s*\d")
 PRESS_ROLES = {"AXButton", "AXMenuItem", "button", "menuitem"}
@@ -761,7 +776,7 @@ class SafetyGate:
                 continue
             names = element_names(el)
             role = str(el.get("role") or "")
-            if any(risky(n) or floor_word(n) for n in names):
+            if any((risky(n) and not clears_input(n)) or floor_word(n) for n in names):
                 return f"target is {element_describe(el)}"
             if role in PRESS_ROLES and any(PRICE.search(n) for n in names):
                 return f"target is {element_describe(el)} (a price)"

@@ -73,3 +73,27 @@ def test_the_brain_sends_examples_only_for_a_task_that_matches():
     brain.task_examples = INDEX
     asyncio.run(brain.run("rechne 12 plus 7"))
     assert "Solved steps" not in provider.calls[0]["messages"][1].content
+
+
+def test_a_german_task_is_translated_once_and_then_matches():
+    import asyncio
+
+    from test_brain import make
+
+    brain, provider, _, _ = make('done "ok"\n')
+    brain.task_examples = INDEX
+    turn_stream = provider.stream
+    asked = []
+
+    async def stream(messages, **kw):
+        if messages[0].content.startswith("Translate"):
+            asked.append(messages[1].content)
+            yield "Create a folder named photos on the desktop in the terminal\n"
+            return
+        async for chunk in turn_stream(messages, **kw):
+            yield chunk
+
+    brain.provider.stream = stream
+    asyncio.run(brain.run("Erstelle im Terminal einen Ordner namens Fotos auf dem Desktop"))
+    assert asked == ["Erstelle im Terminal einen Ordner namens Fotos auf dem Desktop"]
+    assert "Solved steps from similar tasks" in provider.calls[0]["messages"][1].content

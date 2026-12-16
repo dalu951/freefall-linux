@@ -37,6 +37,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..task_examples import render as render_examples
 from ..providers.base import Message, Provider
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
@@ -122,6 +123,15 @@ class BrainConfig:
     # model can still ask for one with `inspect`. Background mode on Linux,
     # where every action goes through those elements anyway.
     text_first: bool = False
+
+
+# German words that mark a task as not English (umlauts aside): such a task
+# is translated once before its examples are matched.
+GERMAN_HINT = re.compile(
+    r"\b(und|der|die|das|mit|nach|auf|im|ein|eine|öffne|oeffne|rechne|suche|schreibe|klicke|speichere|bitte)\b",
+    re.I,
+)
+TRANSLATE_WAIT_S = 3.0
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -240,6 +250,7 @@ class Brain:
         elements=None,
         app_notes=None,
         training=None,
+        task_examples=None,
     ):
         self.provider = provider
         # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
@@ -247,6 +258,10 @@ class Brain:
         self._train_turn = None
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # Solved steps from similar tasks (task_examples.TaskExamples); None = off.
+        self.task_examples = task_examples
+        self._examples_query = ""  # the task in English for matching (set per run)
+        self._translating = None
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -1015,6 +1030,14 @@ class Brain:
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
+        if self._translating is not None:
+            t0 = self.clock.now()
+            try:
+                self._examples_query = await asyncio.wait_for(self._translating, TRANSLATE_WAIT_S)
+            except Exception as exc:  # slow or failed: no examples, never no turn
+                self._log("task_examples_error", error=f"{type(exc).__name__}"[:100])
+            self._translating = None
+            self._log("task_examples_wait", ms=round(1000 * (self.clock.now() - t0)))
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
@@ -1068,6 +1091,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             stable_first=self.cfg.text_first,
+            examples=self._examples_for(turn),
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1382,6 +1406,21 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _examples_for(self, turn: int) -> list[str]:
+        """Text examples for this turn: solved steps of similar tasks, or none."""
+        if self.task_examples is None or self.cfg.guide:
+            return []
+        query = self._examples_query if self._examples_query else self.task
+        picked = self.task_examples.for_task(query, turn=turn)
+        if turn == 1:
+            self._log(
+                "task_examples",
+                count=len(picked),
+                scores=[round(s, 2) for s, _ in picked],
+                translated=query != self.task,
+            )
+        return render_examples(picked)
+
     def text_only(self, table) -> bool:
         """Leave the screenshot out (see BrainConfig.text_first)."""
         return bool(self.cfg.text_first and table and len(table) >= 3 and not self.extra_images)
@@ -1445,8 +1484,33 @@ class Brain:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
             raise
 
+    async def _english(self, task: str) -> str:
+        """The task in English for matching examples (they are English):
+        the task itself when it matches already, else one short model call."""
+        if self.task_examples.for_task(task) or task.isascii() and not GERMAN_HINT.search(task):
+            return task
+        stream = self.provider.stream(
+            [
+                Message(
+                    "system",
+                    "Translate the user's computer task into plain English. Reply with the translation only, "
+                    "one line, no quotes.",
+                ),
+                Message("user", task[:500]),
+            ],
+            images=[],
+            max_tokens=80,
+        )
+        out = "".join([chunk async for chunk in stream]).strip().splitlines()
+        return out[0][:500] if out and out[0].strip() else task
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._examples_query = task
+        self._translating = None
+        if self.task_examples is not None and not self.cfg.guide:
+            # Overlaps the wait for the first frame; turn 1 waits for it briefly.
+            self._translating = asyncio.ensure_future(self._english(task))
         if self.training is not None:
             self.training.start(task)
         start = self.clock.now()

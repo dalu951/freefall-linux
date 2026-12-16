@@ -111,6 +111,10 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
+        # What goes into the planner prompt: a cloned repo must not turn the
+        # examples back on or loosen when they apply.
+        "task_examples",
+        "task_examples_min",
     }
 )
 
@@ -276,6 +280,11 @@ class Config:
     # model only for the app they are written for. False: never sent. A
     # client can turn them off per session (session.create `app_notes: false`).
     app_notes: bool = True
+    # Solved steps from similar tasks (data_dir/examples/*.jsonl, see
+    # task_examples.py) in front of the planner's turn text, when a task's
+    # words match well enough (task_examples_min of them). False: never.
+    task_examples: bool = True
+    task_examples_min: float = 0.4
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

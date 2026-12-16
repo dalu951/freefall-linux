@@ -133,3 +133,13 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def _no_task_examples_from_the_users_data_dir(monkeypatch: pytest.MonkeyPatch):
+    """Sessions build their brain with the examples under the real data_dir
+    (~/.freefall/examples): never in tests, where a German or Arabic task
+    would then ask the scripted planner for a translation first."""
+    import freefall.server.session as session
+
+    monkeypatch.setattr(session, "shared_task_examples", lambda *a, **k: None)

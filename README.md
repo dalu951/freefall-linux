@@ -29,55 +29,93 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 What this fork adds on top of upstream Freefall 0.2.0:
 
-- **The brain runs on Linux.** `freefall doctor` checks the session (Wayland or X11), D-Bus, PipeWire, the desktop
-  portal, AT-SPI and the `freefall-linux` client; the brain captures by itself on X11 and points to the client on
-  Wayland instead of failing on macOS-only modules.
-- **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates shared-memory
-  buffers, which COSMIC and other compositors need.
-- **Faster reactions.** After every action the client sends the new screen as soon as PipeWire reports a redraw and
-  the screen has been still for 120 ms (X11 and Windows: after 200 ms), instead of once a second. When the client
-  names the target element (AT-SPI, for example `button "Apply"`), the safety check judges it from that text without
-  the screenshot, about 15 times faster on a local vision model. Send, delete, pay and credential targets still always
-  ask. `risk_image = "always"` in the config restores the screenshot for every check.
+- **A native Linux app.** A compact GTK4 window with a red STOP button, push-to-talk, a mode switch, a Private-app
+  picker and an activity feed. It also has a tray icon (StatusNotifierItem, for COSMIC, KDE, GNOME with
+  AppIndicator and Waybar), settings, and a first-run check of your desktop. The app starts and stops its own brain.
+  Provider keys are kept in your desktop keyring (Secret Service), never in a settings file.
+- **Drive mode on Linux.** The agent uses the real mouse and keyboard only after you agree in a consent dialog, or
+  pass `--allow-drive` on the command line.
+  - Wayland goes through the RemoteDesktop portal. After the first approval a restore token means full-screen
+    sessions skip the picker.
+  - X11 uses XTest.
+  - In Private mode every click is checked against the chosen app's window.
+  - Held keys and buttons are released on stop, takeover, error, revoke and exit.
+- **Push-to-talk.** Hold Ctrl+Space (configurable) or the mic button and speak. The microphone stream exists only
+  while you hold the key, and a recording stops at 120 s. Stopping with Esc or STOP drops a half-finished sentence
+  instead of acting on it.
+- **Shortcuts for any desktop.** `freefall-linux --stop`, `--toggle`, `--ptt-toggle`, `--ptt-start` and `--ptt-stop`
+  reach the running app over D-Bus. Bind them in COSMIC, GNOME, KDE or Hyprland.
+- **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates
+  shared-memory buffers, which COSMIC and other compositors need.
+- **Faster reactions.**
+  - After every action the client sends the new screen once PipeWire reports a redraw and the screen has been still
+    for 120 ms (X11 and Windows: after 200 ms), instead of once a second.
+  - When the client names the target element (AT-SPI, for example `button "Apply"`), the safety check judges that
+    text without the screenshot. On a local vision model that is about 15 times faster.
+  - Send, delete, pay and credential targets still always ask. `risk_image = "always"` brings the screenshot back for
+    every check.
+- **Private mode fix (X11).** A window now counts as drawn only after the app itself repainted all of it. Before, the
+  server's first damage report counted, and a Private frame could briefly show another app that overlapped the
+  window.
 
-### What works on Linux today
+### What works on Linux
 
 | | Wayland | X11 |
 | --- | --- | --- |
-| Full-screen capture | ScreenCast portal + PipeWire (you confirm a dialog) | yes |
-| One app only (Private mode) | portal window source | yes (Composite) |
+| Full-screen capture | ScreenCast portal + PipeWire (you confirm once) | yes |
+| One app only (Private mode) | portal window source (picked every time) | yes (Composite + Damage) |
 | Act inside one app (Background mode) | AT-SPI | AT-SPI |
-| Element names for safety checks | AT-SPI | AT-SPI |
-| Real mouse and keyboard (Drive mode) | blocked in this release | blocked in this release |
-| Stop | stop shortcut through the GlobalShortcuts portal | Esc twice |
-| Voice, tray, GUI | not yet | not yet |
+| Real mouse and keyboard (Drive mode) | RemoteDesktop portal, after consent | XTest, after consent |
+| Stop | Super+Esc via the GlobalShortcuts portal, the STOP button, `freefall-linux --stop`; evdev fallback if you are in the `input` group | Esc twice, STOP, `--stop` |
+| Push-to-talk | Ctrl+Space via GlobalShortcuts, mic button, `--ptt-toggle` | Ctrl+Space, mic button, `--ptt-toggle` |
+| Tray, GUI, keyring | yes | yes |
+
+Some compositors, COSMIC among them, have no GlobalShortcuts portal yet. There, bind `freefall-linux --stop` and
+`freefall-linux --ptt-toggle` to keys in your desktop settings. You can also add yourself to the `input` group for
+the evdev fallback (log out and in again afterwards).
 
 Dry run is the default: Freefall shows what it would do and clicks nothing.
 
 ### Install on Linux
 
-Download `Freefall-linux-x86_64.AppImage` and `SHA256SUMS` from the
-[releases page](https://github.com/dalu951/freefall-linux/releases), then:
+The one-line installer downloads the AppImage and `SHA256SUMS` from the latest release and checks the checksum. It
+then installs into `~/.local` (no sudo):
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Freefall-linux-x86_64.AppImage
-./Freefall-linux-x86_64.AppImage --text "open the Downloads folder"
+curl -fsSL -o install-linux.sh https://raw.githubusercontent.com/dalu951/freefall-linux/main/clients/linux/packaging/install-linux.sh
+less install-linux.sh   # read it first
+bash install-linux.sh
 ```
 
-The AppImage starts its bundled brain on `127.0.0.1:8765` when none is running. From source:
+You can also download from the [releases page](https://github.com/dalu951/freefall-linux/releases):
+
+- **AppImage:** check it with `sha256sum --check --ignore-missing SHA256SUMS`, then
+  `chmod +x Freefall-linux-x86_64.AppImage` and start it.
+- **Debian, Ubuntu or Pop!_OS:** `sudo apt install ./Freefall-linux-amd64.deb`. It installs `freefall-linux` and
+  `freefall` into `/usr/bin`.
+
+Started without arguments, the app opens its window and runs its bundled brain on `127.0.0.1:8765`. If a brain
+already runs there, it uses that one. From source:
 
 ```bash
 git clone https://github.com/dalu951/freefall-linux
 cd freefall-linux
 make venv
+make linux-gui        # needs libgtk-4-dev and libpipewire-0.3-dev
 .venv/bin/freefall doctor
 ```
 
 ### Use your own OpenAI-compatible server
 
-Any server with an OpenAI-compatible API (vLLM, SGLang, LM Studio, a gateway in your network) works. Put the
-address in `~/.config/freefall/config.toml` and the key in `OPENAI_COMPATIBLE_API_KEY`; never commit either:
+Any server with an OpenAI-compatible API works: vLLM, SGLang, LM Studio, or a gateway in your network. In the app,
+open Settings and fill in:
+
+- **Models:** `openai-compatible:<model-name>`
+- **Base URL:** your server's address
+- **Key:** stored in the keyring
+
+From the command line, put the address in `~/.config/freefall/config.toml` and the key in
+`OPENAI_COMPATIBLE_API_KEY`. Never commit either:
 
 ```toml
 provider = "openai-compatible:<model-name>"

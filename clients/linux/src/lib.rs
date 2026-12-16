@@ -51,6 +51,8 @@ pub mod windows;
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
 pub mod audio_cmd;
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub mod gui;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
@@ -128,6 +130,12 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // GUI entry (feature `gui`): `--gui`, or no arguments at all. Without
+    // the feature the command line behaves as before.
+    #[cfg(all(target_os = "linux", feature = "gui"))]
+    if gui::wants_gui(&args) {
+        return gui::run(&args);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {

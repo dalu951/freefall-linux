@@ -32,9 +32,16 @@ fn events(spec: &Value, direction: &str) -> BTreeSet<String> {
         .collect()
 }
 
+const INPUT_AUDIO_END_EV: &str = ev::INPUT_AUDIO_END;
+const LIVE_STOP_EV: &str = ev::LIVE_STOP;
+
 fn keys_fit(spec: &Value, def: &str, payload: &impl serde::Serialize) {
+    props_fit(&spec["$defs"][def], def, payload);
+}
+
+/// `payload`'s keys against one object schema (a `$defs` entry or a nested property).
+fn props_fit(schema: &Value, def: &str, payload: &impl serde::Serialize) {
     let v = serde_json::to_value(payload).unwrap();
-    let schema = &spec["$defs"][def];
     let props: BTreeSet<&str> = schema["properties"]
         .as_object()
         .unwrap()
@@ -68,9 +75,11 @@ fn same_events_media_header_and_modes() {
         .collect();
     assert_eq!(s["x-modes"], json!(modes));
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
-    for cap in CAPABILITIES {
+    for cap in CAPABILITIES.iter().chain(&[CAP_LIVE, CAP_VOICE_OUT]) {
         assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)));
     }
+    assert_eq!(s["x-media"]["kinds"]["2"]["name"], json!("audio_in"));
+    assert_eq!(s["x-media"]["kinds"]["3"]["name"], json!("voice_out"));
 }
 
 #[test]
@@ -97,7 +106,37 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            capture: None,
+            confirmations: None,
+            app_notes: None,
         },
+    );
+    // Every optional v1 field, with values from the spec's enums.
+    keys_fit(
+        &s,
+        "SessionCreate",
+        &SessionCreate {
+            client: "freefall-linux/0.1".into(),
+            displays: vec![],
+            modes: vec![Mode::DryRun],
+            mode: Mode::DryRun,
+            input_backend: "dry-run".into(),
+            target_app: None,
+            capabilities: vec![CAP_LIVE.into(), CAP_VOICE_OUT.into()],
+            drive_consent: Some(false),
+            platform: Some("linux".into()),
+            capture: Some(CaptureKind::App),
+            confirmations: Some(true),
+            app_notes: Some(false),
+        },
+    );
+    let captures: Vec<Value> = [CaptureKind::Screen, CaptureKind::App]
+        .iter()
+        .map(|c| serde_json::to_value(c).unwrap())
+        .collect();
+    assert_eq!(
+        json!(captures),
+        s["$defs"]["SessionCreate"]["properties"]["capture"]["enum"]
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]
         .as_array()
@@ -157,6 +196,72 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            ax_focus: None,
+        },
+    );
+    let focus = AxFocus {
+        role: "button".into(),
+        title: "Send".into(),
+        context: Some("Compose".into()),
+        after_cmd: Some("c1".into()),
+    };
+    keys_fit(
+        &s,
+        "ClientState",
+        &ClientState {
+            held: vec!["control".into()],
+            frontmost_app: Some("FixtureApp".into()),
+            pointer: Point { x: 1.0, y: 2.0 },
+            drive_consent: Some(true),
+            ax_focus: Some(focus.clone()),
+        },
+    );
+    props_fit(&s["$defs"]["ClientState"]["properties"]["ax_focus"], "ax_focus", &focus);
+    props_fit(
+        &s["$defs"]["ClientState"]["properties"]["ax_focus"],
+        "ax_focus",
+        &AxFocus {
+            role: "text".into(),
+            title: "To".into(),
+            ..Default::default()
+        },
+    );
+    keys_fit(&s, "TaskAction", &TaskAction { task_id: json!(1) });
+    keys_fit(&s, "MemorySet", &MemorySet { text: String::new() });
+    keys_fit(&s, "AnswerInsert", &AnswerInsert { text: "at 3".into() });
+    assert_eq!(
+        s["$defs"]["MemorySet"]["properties"]["text"]["maxLength"],
+        json!(MAX_TEXT_CHARS)
+    );
+    assert_eq!(
+        s["$defs"]["AnswerInsert"]["properties"]["text"]["maxLength"],
+        json!(MAX_TEXT_CHARS)
+    );
+    keys_fit(&s, "LiveStart", &LiveStart::default());
+    keys_fit(
+        &s,
+        "LiveStart",
+        &LiveStart {
+            provider: Some("fake-live".into()),
+            speak: Some(true),
+        },
+    );
+    // input.audio.end and live.stop carry exactly {}.
+    keys_fit(&s, "Empty", &json!({}));
+    assert_eq!(
+        s["$defs"]["Empty"]["x-events"],
+        json!([INPUT_AUDIO_END_EV, LIVE_STOP_EV])
+    );
+    // The brain's optional field, as the brain would send it.
+    keys_fit(
+        &s,
+        "SessionCreated",
+        &SessionCreated {
+            session: "s".into(),
+            brain: "b".into(),
+            provider: None,
+            decider: None,
+            voice_local: Some(true),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };
@@ -213,4 +318,46 @@ fn every_brain_example_parses() {
         }
     }
     assert!(parsed >= 15);
+}
+
+#[test]
+fn optional_brain_events_decode() {
+    let parse = |kind: &str, data: Value| {
+        BrainEvent::parse(&json!({"type": kind, "id": "e", "session": "s", "ts": 1.0, "data": data}).to_string())
+            .unwrap()
+    };
+    match parse(ev::SAFETY_STARTED, json!({"cmd_id": "c1"})) {
+        BrainEvent::SafetyStarted(e) => assert_eq!((e.cmd_id.as_str(), e.outcome), ("c1", None)),
+        other => panic!("{other:?}"),
+    }
+    match parse(
+        ev::SAFETY_FINISHED,
+        json!({"cmd_id": "c1", "outcome": "block", "risk": null}),
+    ) {
+        BrainEvent::SafetyFinished(e) => assert_eq!(e.outcome, Some(SafetyOutcome::Block)),
+        other => panic!("{other:?}"),
+    }
+    match parse(
+        ev::LIVE_TRANSCRIPT,
+        json!({"role": "user", "text": "hi", "final": true}),
+    ) {
+        BrainEvent::LiveTranscript(t) => assert_eq!(t.is_final, Some(true)),
+        other => panic!("{other:?}"),
+    }
+    match parse(ev::SESSION_CREATED, json!({"session": "s", "brain": "b"})) {
+        BrainEvent::SessionCreated(c) => assert_eq!(c.voice_local, None),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        parse(ev::INK_DRAW, json!({"shape": "clear", "params": {}})),
+        BrainEvent::InkDraw(_)
+    ));
+    assert!(matches!(
+        parse(ev::LIVE_STATE, json!({"on": false, "error": "no key"})),
+        BrainEvent::LiveState(_)
+    ));
+    assert!(matches!(
+        parse(ev::LIVE_ACTIVITY, json!({"who": "agent", "active": true})),
+        BrainEvent::LiveActivity(_)
+    ));
 }

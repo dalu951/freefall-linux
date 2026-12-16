@@ -253,8 +253,6 @@ DIALOG = "Delete “Report 12”? This cannot be undone."
 @pytest.mark.parametrize(
     "name",
     [
-        "Don’t Save",
-        "Don't Save",
         "Fermer",
         "Schließen",
         "Cerrar",
@@ -277,6 +275,14 @@ def test_back_out_buttons_in_a_delete_dialog_run(name):
         ).action
         == "allow"
     )
+
+
+@pytest.mark.parametrize("name", ["Don’t Save", "Don't Save", "Nicht speichern"])
+def test_dont_save_discards_work_and_asks(name):
+    # Not a back-out: it throws away unsaved changes.
+    t = parse_table(payload(el(7, "AXButton", name, 2, 2, dialog=DIALOG)))
+    v = asyncio.run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").assess(parse_line("press #7", elements=t)))
+    assert v.action == "confirm"
 
 
 @pytest.mark.parametrize("text", ["注文履歴", "تحويل الملف", "清空搜索", "암호화", "주문 내역", "مسح البحث"])

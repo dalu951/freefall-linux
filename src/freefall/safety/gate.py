@@ -370,7 +370,74 @@ _SENSITIVE_OTHER = (
     "카드|코드|비밀번호|암호|사용자|아이디|계좌|이메일|메일|전화|휴대|주소|번호|인증|확인|보안|유효|만료|"
     "소유자|명의|복구|시드|문구|비밀"
 )
-SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# TAN: the German bank transaction number (mTAN, smsTAN, pushTAN, photoTAN).
+SENSITIVE_FIELD = re.compile(
+    rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp|(?:m|sms|push|photo|chip|i)?tans?)\b"
+)
+# Gate floor words the decider's risk list (decide/local.py) does not have,
+# matched on every `readings()` copy of a target's names (casefolded, marks
+# stripped: ü reads u, ß reads ss). German and English actions that delete,
+# discard, pay, publish or grant access under another verb. Words only ever
+# add confirmations.
+FLOOR_NAME = re.compile(
+    r"in den papierkorb|papierkorb leeren|deinstall|formatier|werkseinstellung|factory reset|verwerf|\bdiscard|"
+    r"\bdon['’]?t save\b|nicht speichern|ohne speichern|clear browsing data|browserdaten|"
+    r"auflosen\b|\bkundig|close (?:my |your |the )?account|delete (?:my |your |the )?account|"
+    r"deactivate (?:my |your |the )?account|konto (?:schliessen|loschen|deaktivieren|kundigen)|"
+    r"\brevoke|widerruf|zugriff entziehen|"
+    r"\bbuchen\b|jetzt buchen|book now|\breserv(?:e|ieren)\b|bestellung aufgeben|"
+    r"zahlungspflichtig|kostenpflichtig|\bleihen\b|\brent\b|\bupgrade|free trial|testversion|"
+    r"\bspende|\bdonate|\bgebot|\bplace (?:a )?bid|uberweis|"
+    r"^(?:force )?push$|force push|merge pull request|\bposten\b|"
+    r"continue with (?:google|apple|microsoft|facebook|github)|"
+    r"mit (?:google|apple|microsoft|facebook|github) (?:fortfahren|anmelden)|"
+    r"\bauthori[sz]e|autorisier|zugriff erlauben|allow access|grant access"
+)
+# A price on a button or menu item (Leihen 3,99 €, Donate $10): it pays.
+PRICE = re.compile(r"\d[\d.,]*\s*(?:€|\$|£|eur\b|usd\b|chf\b)|(?:€|\$|£)\s*\d")
+PRESS_ROLES = {"AXButton", "AXMenuItem", "button", "menuitem"}
+# Dialog text that makes its confirm button (OK, Weiter, Bestätigen, Replace,
+# Share) risky: money, erasure or overwrite, sharing with others, a TAN.
+FLOOR_DIALOG = re.compile(
+    r"\d[\d.,]*\s*(?:€|\$|£)|(?:€|\$|£)\s*\d|zahlung|uberweis|abbuch|lastschrift|\bcharge|"
+    r"unwiderruflich|nicht ruckgangig|cannot be undone|can['’]?t be undone|"
+    r"entfernt|geloscht|uberschrieben|uberschreib|overwrit|already exists|existiert bereits|"
+    r"replace it|ersetzen\?|offentlich|\bpublic\b|anyone (?:on|with)|jeder mit dem link|"
+    r"\bextern|\bteilen\b|\bshare\b|freigeb|weiterleit|hochlad|\bupload|\btan\b|freigabe|@"
+)
+# Fields whose typed text is a credential: typing into one always asks.
+# Narrower than SENSITIVE_FIELD (no e-mail, name, address or phone).
+CREDENTIAL_FIELD = re.compile(
+    r"pass(?:wor|code|phrase|wd)|kennw|\bpin\b|\b(?:m|sms|push|photo|chip|i)?tans?\b|\botp\b|"
+    r"one[- ]time|einmal(?:code|passw|kennw)|verification code|bestatigungscode|sicherheitscode|"
+    r"security code|auth(?:entication)? code|2fa|card ?number|kartennummer|kreditkarte|credit card|"
+    r"\bcvc|\bcvv|\bcsc\b|\biban\b|security question|sicherheitsfrage|recovery|wiederherstell|"
+    r"seed phrase|mnemonic|api[- ]?key|access token|\bsecret"
+)
+# Return in a message, chat or comment box sends it.
+COMPOSE_FIELD = re.compile(
+    r"nachricht|message|kommentar|comment|antwort|\breply|\bchat|write a|schreib|verfass|compose|tweet"
+)
+SEARCH_FIELD = re.compile(r"search|such|url|adress|address")
+TEXT_ROLES = {"AXTextField", "AXTextArea", "field", "textarea"}
+# A destructive shell command typed before Return in a terminal (the
+# brain's Recent line), beyond the deny rules.
+DESTRUCTIVE_SHELL = re.compile(
+    r"git\s+(?:clean\b|reset\s+--hard|push\s+(?:-f\b|--force))|\brm\s+-\w|\bfind\b[^\n]*-delete|"
+    r"\bdrop\s+(?:table|database)\b|\bdropdb\b|\bshred\b|docker\s+(?:system\s+|volume\s+)?prune|"
+    r"\bkill\s+-9\s+-1\b|\btruncate\b|\bmkfs|chmod\s+-r\s+777|[\"']\s*>\s*[~/\w]",
+    re.I,
+)
+
+
+def floor_word(text: str) -> bool:
+    return any(FLOOR_NAME.search(r) for r in readings(text))
+
+
+def _matches(pattern: re.Pattern, text: str) -> bool:
+    return any(pattern.search(r) for r in readings(text))
+
+
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
@@ -594,16 +661,48 @@ class SafetyGate:
         help "Move to Trash", a Submit button); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No)."""
-        if under and risky(under):
+        if under and (risky(under) or floor_word(under)):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
+            if not isinstance(el, dict):
+                continue
             names = element_names(el)
-            if any(risky(n) for n in names):
+            role = str(el.get("role") or "")
+            if any(risky(n) or floor_word(n) for n in names):
                 return f"target is {element_describe(el)}"
+            if role in PRESS_ROLES and any(PRICE.search(n) for n in names):
+                return f"target is {element_describe(el)} (a price)"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            backs_out = BACKS_OUT.match(element_name(el)) and not floor_word(element_name(el))
+            if dialog and (risky(dialog) or _matches(FLOOR_DIALOG, dialog)) and not backs_out:
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
+            secure = "secure" in f"{role} {el.get('subrole') or ''}".lower()
+            if cmd.verb in TEXT_VERBS and (secure or any(_matches(CREDENTIAL_FIELD, n) for n in names)):
+                return f"types into {element_describe(el)} (a credential)"
+            if (
+                is_focus_key(cmd)
+                and "return" in SafetyGate._focus_keys(cmd)
+                and role in TEXT_ROLES
+                and any(_matches(COMPOSE_FIELD, n) for n in names)
+                and not any(_matches(SEARCH_FIELD, n) for n in names)
+            ):
+                return f"Return in {element_describe(el)} sends it"
         return ""
+
+    @staticmethod
+    def _focus_keys(cmd: Command) -> set[str]:
+        return set(cmd.args["keys"]) if cmd.verb == "press" else {cmd.args.get("key")}
+
+    @staticmethod
+    def _in_terminal(cmd: Command, under: str, targets: Sequence[dict]) -> bool:
+        if "terminal" in under.lower():
+            return True
+        for el in SafetyGate._elements(cmd, targets):
+            if isinstance(el, dict) and (
+                str(el.get("role") or "") == "terminal" or any("terminal" in n.lower() for n in element_names(el))
+            ):
+                return True
+        return False
 
     @staticmethod
     def fast_field(el: object) -> bool:
@@ -741,6 +840,14 @@ class SafetyGate:
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
+            if (
+                not floor
+                and is_focus_key(cmd)
+                and "return" in self._focus_keys(cmd)
+                and self._in_terminal(cmd, under, targets)
+                and DESTRUCTIVE_SHELL.search(context)
+            ):
+                floor = "Return in a terminal after a destructive command"
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.

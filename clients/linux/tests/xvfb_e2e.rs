@@ -397,3 +397,75 @@ fn xvfb_drive() {
         .post(&[PlannedEvent::MouseMove { x: 1200.0, y: 700.0 }], Mode::Drive, None)
         .unwrap();
 }
+
+/// Private mode never shows another app's pixels, even while the pointer
+/// makes the target repaint parts of itself (hover). Each round redirects
+/// the target afresh, so its new pixmap is seeded from the screen with the
+/// red window that overlaps it; only the target's own drawing may count.
+#[test]
+fn xvfb_private_hover_never_leaks() {
+    if !enabled() {
+        return;
+    }
+    let _one = XVFB.lock().unwrap_or_else(|p| p.into_inner());
+    let target = binding("FREEFALL_FIXTURE_STATUS");
+    let other = binding("FREEFALL_OTHER_STATUS");
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let listed = X11Capture::new(X11::connect().unwrap(), None).unwrap().windows();
+    let rect = |owner| listed.iter().find(|w| w.owner == owner && w.on_screen).unwrap().rect;
+    let (t, o) = (rect(target), rect(other));
+    // Over the target's widgets (entries, button), over the overlap (the
+    // other app is on top there) and back: every move repaints something.
+    let mut path = Vec::new();
+    for i in 0..12 {
+        let f = i as f64 / 11.0;
+        path.push((t[0] + 20.0 + f * (t[2] - 40.0), t[1] + 20.0 + f * (t[3] - 40.0)));
+        path.push((o[0] + 10.0 + f * 40.0, o[1] + 10.0 + f * 40.0));
+    }
+    let rounds: usize = std::env::var("FREEFALL_HOVER_ROUNDS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(20);
+    let mut xtest = XTestInput::new(X11::connect().unwrap()).unwrap();
+    let (mut frames, mut red) = (0, 0);
+    for round in 0..rounds {
+        // Start over the target, so it is hovered while it is redirected.
+        let (sx, sy) = path[(round * 2) % path.len()];
+        xtest
+            .post(&[PlannedEvent::MouseMove { x: sx, y: sy }], Mode::Drive, None)
+            .unwrap();
+        let mut private = X11Capture::new(X11::connect().unwrap(), Some(target)).unwrap();
+        for (step, (px, py)) in path.iter().enumerate() {
+            let windows = private.windows();
+            if let Ok(plan) = plan_capture(&scope, bounds_of(&private), &windows)
+                && let Ok((canvas, owner)) = private.grab_canvas(1, &plan)
+            {
+                assert_eq!(owner, Some(target));
+                frames += 1;
+                let n = canvas.rgb.chunks(3).filter(|p| is_red(p)).count();
+                if n > 0 {
+                    red += 1;
+                    eprintln!("round {round} step {step}: {n} red pixels in a Private frame");
+                }
+            }
+            xtest
+                .post(&[PlannedEvent::MouseMove { x: *px, y: *py }], Mode::Drive, None)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    eprintln!("private hover: {frames} frames over {rounds} rounds, {red} with red");
+    assert!(frames > 0, "the target was painted at least once");
+    assert_eq!(red, 0, "another app's pixels showed in a Private frame");
+    xtest
+        .post(&[PlannedEvent::MouseMove { x: 1200.0, y: 700.0 }], Mode::Drive, None)
+        .unwrap();
+}
+
+fn bounds_of(c: &X11Capture) -> [f64; 4] {
+    c.display_bounds(1).unwrap()
+}

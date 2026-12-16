@@ -118,8 +118,17 @@ pub fn private_sources(
 /// after a minimize, resize), the server seeds the pixmap from the screen,
 /// other windows stacked on top included. A frame may use the window only
 /// after the Damage extension has reported drawing, made after that moment,
-/// that covers the whole client area. Until then the window counts as not
-/// on screen, so Private mode sends no frame of it.
+/// that covers every pixel of the client area. Until then the window counts
+/// as not on screen, so Private mode sends no frame of it.
+///
+/// Each frame has one Damage object (delta rectangles: every rectangle is
+/// exactly what was drawn, never a bounding box of separate draws). Only its
+/// reports with a sequence number from `since` on count: the server reports
+/// the whole window by itself when the object is made, before the app drew
+/// anything. After a map or size change the object no longer counts at all
+/// (the server repaints the new pixmap and reports that like drawing): the
+/// caller makes a new one ([`PaintTracker::needs_damage`],
+/// [`PaintTracker::renew`]) and asks the app to repaint.
 #[derive(Debug, Default)]
 pub struct PaintTracker {
     frames: HashMap<u32, Paint>,
@@ -127,28 +136,36 @@ pub struct PaintTracker {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Paint {
+    /// The Damage object whose reports count; 0 (none) right after a reset.
+    damage: u32,
+    /// First request sequence number whose reports count.
+    since: u64,
     /// Client area inside the frame, `[x, y, w, h]`.
     client: [i32; 4],
     /// Frame size when tracking started, then from the last ConfigureNotify.
     size: [i32; 2],
-    /// Bounding box of the damage reported since the last reset.
-    covered: Option<[i32; 4]>,
-    painted: bool,
+    /// Parts of the client area not drawn since `damage` was made.
+    undrawn: Vec<[i32; 4]>,
 }
 
-fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
-    let x1 = a[0].min(b[0]);
-    let y1 = a[1].min(b[1]);
-    let x2 = (a[0] + a[2]).max(b[0] + b[2]);
-    let y2 = (a[1] + a[3]).max(b[1] + b[3]);
-    [x1, y1, x2 - x1, y2 - y1]
-}
+/// More pieces than this: stop splitting and stay undrawn (fail closed).
+const MAX_UNDRAWN: usize = 4096;
 
-fn contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
-    outer[0] <= inner[0]
-        && outer[1] <= inner[1]
-        && outer[0] + outer[2] >= inner[0] + inner[2]
-        && outer[1] + outer[3] >= inner[1] + inner[3]
+/// `r` minus `cut`: up to four rectangles.
+fn subtract(r: [i32; 4], cut: [i32; 4]) -> Vec<[i32; 4]> {
+    let (rx2, ry2) = (r[0] + r[2], r[1] + r[3]);
+    let (cx1, cy1) = (cut[0].max(r[0]), cut[1].max(r[1]));
+    let (cx2, cy2) = ((cut[0] + cut[2]).min(rx2), (cut[1] + cut[3]).min(ry2));
+    if cx1 >= cx2 || cy1 >= cy2 {
+        return vec![r];
+    }
+    let pieces = [
+        [r[0], r[1], r[2], cy1 - r[1]],     // above
+        [r[0], cy2, r[2], ry2 - cy2],       // below
+        [r[0], cy1, cx1 - r[0], cy2 - cy1], // left
+        [cx2, cy1, rx2 - cx2, cy2 - cy1],   // right
+    ];
+    pieces.into_iter().filter(|p| p[2] > 0 && p[3] > 0).collect()
 }
 
 impl PaintTracker {
@@ -156,17 +173,19 @@ impl PaintTracker {
         self.frames.contains_key(&frame)
     }
 
-    /// Start tracking a frame right after redirecting it (and creating its
-    /// Damage object). Its client area is `client`, relative to the frame;
-    /// `size` is the frame's geometry, so the first resize already counts.
-    pub fn track(&mut self, frame: u32, client: [i32; 4], size: [i32; 2]) {
+    /// Start tracking a frame right after redirecting it, asking the app to
+    /// repaint and creating `damage`. Its client area is `client`, relative
+    /// to the frame; `size` is the frame's geometry, so the first resize
+    /// already counts.
+    pub fn track(&mut self, frame: u32, damage: u32, since: u64, client: [i32; 4], size: [i32; 2]) {
         self.frames.insert(
             frame,
             Paint {
+                damage,
+                since,
                 client,
                 size,
-                covered: None,
-                painted: false,
+                undrawn: vec![client],
             },
         );
     }
@@ -176,8 +195,31 @@ impl PaintTracker {
     }
 
     fn reset(p: &mut Paint) {
-        p.covered = None;
-        p.painted = false;
+        p.damage = 0;
+        p.undrawn = vec![p.client];
+    }
+
+    /// Frames whose Damage object no longer counts: each needs a repaint
+    /// request and a new object, then [`PaintTracker::renew`].
+    pub fn needs_damage(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self
+            .frames
+            .iter()
+            .filter(|(_, p)| p.damage == 0)
+            .map(|(f, _)| *f)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// A new Damage object, made after the repaint request: from now on only
+    /// its reports count.
+    pub fn renew(&mut self, frame: u32, damage: u32, since: u64) {
+        if let Some(p) = self.frames.get_mut(&frame) {
+            Self::reset(p);
+            p.damage = damage;
+            p.since = since;
+        }
     }
 
     /// The listing saw the client area at `client`: a move or resize inside
@@ -191,13 +233,17 @@ impl PaintTracker {
         }
     }
 
-    /// DamageNotify with `area` relative to the frame.
-    pub fn on_damage(&mut self, frame: u32, area: [i32; 4]) {
-        if let Some(p) = self.frames.get_mut(&frame) {
-            let covered = p.covered.map_or(area, |c| union(c, area));
-            p.covered = Some(covered);
-            if contains(covered, p.client) {
-                p.painted = true;
+    /// DamageNotify from `damage`, sequence number `seq`, with `area`
+    /// relative to the frame.
+    pub fn on_damage(&mut self, frame: u32, damage: u32, seq: u64, area: [i32; 4]) {
+        if let Some(p) = self.frames.get_mut(&frame)
+            && p.damage != 0
+            && p.damage == damage
+            && seq >= p.since
+        {
+            let left: Vec<[i32; 4]> = p.undrawn.iter().flat_map(|r| subtract(*r, area)).collect();
+            if left.len() <= MAX_UNDRAWN {
+                p.undrawn = left;
             }
         }
     }
@@ -220,7 +266,9 @@ impl PaintTracker {
     }
 
     pub fn painted(&self, frame: u32) -> bool {
-        self.frames.get(&frame).is_some_and(|p| p.painted)
+        self.frames
+            .get(&frame)
+            .is_some_and(|p| p.damage != 0 && p.undrawn.is_empty())
     }
 
     /// Pixels read per frame, kept only for frames still painted. Called after
@@ -244,24 +292,37 @@ mod tests {
     fn a_window_counts_only_after_damage_covers_it_and_again_after_map_or_resize() {
         let mut t = PaintTracker::default();
         assert!(!t.painted(7), "untracked is never painted");
-        t.on_damage(7, [0, 0, 100, 100]);
+        t.on_damage(7, 1, 10, [0, 0, 100, 100]);
         assert!(!t.painted(7), "damage before tracking does not count");
-        t.track(7, [0, 20, 400, 300], [400, 320]);
+        t.track(7, 1, 10, [0, 20, 400, 300], [400, 320]);
         assert!(!t.painted(7), "freshly redirected: seeded from the screen");
-        t.on_damage(7, [0, 20, 400, 150]);
+        t.on_damage(7, 1, 9, [0, 0, 400, 320]);
+        assert!(!t.painted(7), "the server's own report when the object is made");
+        t.on_damage(7, 1, 10, [0, 20, 400, 150]);
         assert!(!t.painted(7), "half the client area drawn");
-        t.on_damage(7, [0, 170, 400, 150]);
+        t.on_damage(7, 1, 10, [0, 170, 400, 150]);
         assert!(t.painted(7), "the whole client area drawn");
+        assert!(t.needs_damage().is_empty());
         t.on_configure(7, 400, 320);
         t.on_configure(7, 400, 320);
         assert!(t.painted(7), "a move or a repeated size keeps it");
         t.on_configure(7, 500, 320);
         assert!(!t.painted(7), "resized: new pixmap");
-        t.on_damage(7, [0, 0, 500, 320]);
+        t.on_damage(7, 1, 10, [0, 0, 500, 320]);
+        assert!(
+            !t.painted(7),
+            "the server repaints the new pixmap: the old object no longer counts"
+        );
+        assert_eq!(t.needs_damage(), [7]);
+        t.renew(7, 2, 10);
+        t.on_damage(7, 2, 10, [0, 0, 500, 320]);
         assert!(t.painted(7));
         t.on_map_change(7);
         assert!(!t.painted(7), "remapped after a minimize");
-        t.on_damage(7, [0, 0, 500, 320]);
+        t.renew(7, 3, 10);
+        t.on_damage(7, 2, 10, [0, 0, 500, 320]);
+        assert!(!t.painted(7), "a late report of the old object");
+        t.on_damage(7, 3, 10, [0, 0, 500, 320]);
         t.update_client(7, [0, 20, 400, 300]);
         assert!(t.painted(7), "same client area");
         t.update_client(7, [0, 20, 410, 300]);
@@ -271,12 +332,44 @@ mod tests {
     }
 
     #[test]
+    fn drawing_counts_by_the_pixel_not_by_its_bounding_box() {
+        let mut t = PaintTracker::default();
+        t.track(7, 1, 10, [0, 0, 400, 300], [400, 300]);
+        // A toolbar and a status bar: their bounding box is the whole window,
+        // but the middle still holds the seed copy.
+        t.on_damage(7, 1, 10, [0, 0, 400, 40]);
+        t.on_damage(7, 1, 10, [0, 260, 400, 40]);
+        assert!(!t.painted(7));
+        // Hover repaints of single widgets, left and right of a gap.
+        t.on_damage(7, 1, 10, [0, 40, 150, 220]);
+        t.on_damage(7, 1, 10, [250, 40, 150, 220]);
+        assert!(!t.painted(7), "a 100 px column is still undrawn");
+        t.on_damage(7, 1, 10, [149, 39, 102, 222]);
+        assert!(t.painted(7));
+        // Drawing outside the client area (decorations) never counts.
+        t.track(8, 1, 10, [0, 20, 100, 100], [100, 120]);
+        t.on_damage(8, 1, 10, [0, 0, 100, 20]);
+        t.on_damage(8, 1, 10, [-50, 120, 500, 500]);
+        assert!(!t.painted(8));
+    }
+
+    #[test]
+    fn subtract_splits_into_at_most_four_pieces() {
+        let r = [0, 0, 10, 10];
+        assert_eq!(subtract(r, [20, 20, 5, 5]), vec![r]);
+        assert!(subtract(r, [-1, -1, 12, 12]).is_empty());
+        let hole = subtract(r, [4, 4, 2, 2]);
+        assert_eq!(hole.len(), 4);
+        assert_eq!(hole.iter().map(|p| p[2] * p[3]).sum::<i32>(), 96);
+    }
+
+    #[test]
     fn a_resize_right_after_tracking_unpaints_and_drops_what_was_read() {
         let mut t = PaintTracker::default();
-        t.track(7, [0, 20, 400, 300], [400, 320]);
-        t.track(8, [0, 0, 200, 100], [200, 100]);
-        t.on_damage(7, [0, 0, 400, 320]);
-        t.on_damage(8, [0, 0, 200, 100]);
+        t.track(7, 1, 10, [0, 20, 400, 300], [400, 320]);
+        t.track(8, 2, 10, [0, 0, 200, 100], [200, 100]);
+        t.on_damage(7, 1, 10, [0, 0, 400, 320]);
+        t.on_damage(8, 2, 10, [0, 0, 200, 100]);
         assert!(t.painted(7) && t.painted(8));
         // The first ConfigureNotify since tracking already carries a new size.
         t.on_configure(7, 500, 320);
@@ -301,8 +394,8 @@ mod tests {
         let owned = owned(&[win(1, Some(10), [100, 100, 400, 300])], &probe);
         let frame = owned[0].win.frame;
         let mut paint = PaintTracker::default();
-        paint.track(frame, [0, 0, 400, 300], [400, 300]);
-        paint.on_damage(frame, [0, 0, 400, 300]);
+        paint.track(frame, 1, 10, [0, 0, 400, 300], [400, 300]);
+        paint.on_damage(frame, 1, 10, [0, 0, 400, 300]);
         paint.on_configure(frame, 500, 300);
 
         let (mut backends, _) = fakes::backends(Some(target));
@@ -329,7 +422,8 @@ mod tests {
         assert_eq!(*grabs.borrow(), 0, "nothing was grabbed or sent");
 
         // Once the app has drawn the new pixmap, the window shows again.
-        paint.on_damage(frame, [0, 0, 500, 300]);
+        paint.renew(frame, 2, 10);
+        paint.on_damage(frame, 2, 10, [0, 0, 500, 300]);
         assert!(private_infos(&owned, Some(target), |f| paint.painted(f))[0].on_screen);
     }
 

@@ -421,9 +421,9 @@ pub struct X11Capture {
     probe: ProcProbe,
     /// Private mode: the only app instance frames may be built from.
     target: Option<TargetBinding>,
-    /// Frames this capture redirected (Automatic) with their Damage object;
-    /// unredirected and destroyed on drop.
-    redirected: RefCell<HashMap<Window, u32>>,
+    /// Frames this capture redirected (Automatic) with their Damage object
+    /// and client window; unredirected and destroyed on drop.
+    redirected: RefCell<HashMap<Window, (u32, Window)>>,
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
@@ -488,29 +488,52 @@ impl X11Capture {
                 &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(e)?;
-            // Created after the redirect: the server's seed copy is never
-            // reported, only drawing that happens from now on.
-            let damage = c.generate_id().map_err(e)?;
-            c.damage_create(damage, w.frame, damage::ReportLevel::BOUNDING_BOX)
-                .map_err(e)?;
-            c.clear_area(true, w.id, 0, 0, 0, 0).map_err(e)?;
-            self.redirected.borrow_mut().insert(w.frame, damage);
+            let (damage, since) = self.repaint(w.frame, w.id, None)?;
+            self.redirected.borrow_mut().insert(w.frame, (damage, w.id));
             self.paint
                 .borrow_mut()
-                .track(w.frame, client, [geo.width as i32, geo.height as i32]);
+                .track(w.frame, damage, since, client, [geo.width as i32, geo.height as i32]);
         }
         Ok(())
+    }
+
+    /// Make a new Damage object for `frame` in place of `old`, then ask the
+    /// app to repaint `client` (an Expose). Returns the object and the first
+    /// request sequence number whose reports count. The server itself
+    /// reports the whole window while it creates the object (Xorg damages
+    /// the window's border clip there), and may report its own background
+    /// paint of the clear: both carry an earlier sequence number than the
+    /// subtract that follows in the same batch, so the app's answer to the
+    /// Expose is processed after it.
+    fn repaint(&self, frame: Window, client: Window, old: Option<u32>) -> Result<(u32, u64), String> {
+        let c = &self.x.conn;
+        if let Some(old) = old {
+            let _ = c.damage_destroy(old);
+        }
+        let damage = c.generate_id().map_err(e)?;
+        c.damage_create(damage, frame, damage::ReportLevel::DELTA_RECTANGLES)
+            .map_err(e)?;
+        c.clear_area(true, client, 0, 0, 0, 0).map_err(e)?;
+        // Empty the object again: delta reports name only what is new to it.
+        let since = c
+            .damage_subtract(damage, x11rb::NONE, x11rb::NONE)
+            .map_err(e)?
+            .sequence_number();
+        c.flush().map_err(e)?;
+        Ok((damage, since))
     }
 
     /// Apply every pending Damage, map and configure event.
     fn pump(&self) -> Result<(), String> {
         self.x.conn.sync().map_err(e)?;
-        while let Some(event) = self.x.conn.poll_for_event().map_err(e)? {
+        while let Some((event, seq)) = self.x.conn.poll_for_event_with_sequence().map_err(e)? {
             let mut paint = self.paint.borrow_mut();
             match event {
                 Event::DamageNotify(d) => {
                     paint.on_damage(
                         d.drawable,
+                        d.damage,
+                        seq,
                         [
                             d.area.x as i32,
                             d.area.y as i32,
@@ -518,8 +541,6 @@ impl X11Capture {
                             d.area.height as i32,
                         ],
                     );
-                    // Re-arm: with a bounding-box level the next report comes only after a subtract.
-                    let _ = self.x.conn.damage_subtract(d.damage, x11rb::NONE, x11rb::NONE);
                 }
                 Event::MapNotify(m) => paint.on_map_change(m.window),
                 Event::UnmapNotify(u) => paint.on_map_change(u.window),
@@ -530,6 +551,18 @@ impl X11Capture {
                 }
                 _ => {}
             }
+        }
+        // A new or resized pixmap: the server repaints it and reports that
+        // like drawing, so the old Damage object no longer counts.
+        let stale = self.paint.borrow().needs_damage();
+        for frame in stale {
+            let Some((old, client)) = self.redirected.borrow().get(&frame).copied() else {
+                self.paint.borrow_mut().forget(frame);
+                continue;
+            };
+            let (damage, since) = self.repaint(frame, client, Some(old))?;
+            self.redirected.borrow_mut().insert(frame, (damage, client));
+            self.paint.borrow_mut().renew(frame, damage, since);
         }
         self.x.conn.flush().map_err(e)
     }
@@ -632,7 +665,7 @@ impl X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
-        for (w, damage) in self.redirected.borrow_mut().drain() {
+        for (w, (damage, _)) in self.redirected.borrow_mut().drain() {
             let _ = self.x.conn.damage_destroy(damage);
             let _ = self
                 .x

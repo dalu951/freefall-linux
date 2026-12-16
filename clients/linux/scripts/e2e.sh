@@ -44,7 +44,8 @@ trap cleanup EXIT
 Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp +extension COMPOSITE +extension RANDR \
   3>"$SCRATCH/display" >"$SCRATCH/xvfb.log" 2>&1 &
 PIDS+=($!)
-for _ in $(seq 100); do
+# Up to 30 s: a busy CI runner can take more than 5 s to start it.
+for _ in $(seq 600); do
   [ -s "$SCRATCH/display" ] && break
   kill -0 "${PIDS[0]}" 2>/dev/null || break
   sleep 0.05

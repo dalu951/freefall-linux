@@ -21,7 +21,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::secrets::{APP_KEYS_ENV, SecretValue};
-use crate::settings::{Settings, create_private_dir, set_private, xdg_dir};
+use crate::settings::{RiskLevel, Settings, create_private_dir, set_private, xdg_dir};
 
 /// Keyring values for the brain's environment: (variable, value), redacted
 /// in `Debug` and wiped when dropped.
@@ -45,6 +45,9 @@ pub struct BrainOptions {
     pub stt: Option<String>,
     pub stt_language: Option<String>,
     pub compat_base_url: Option<String>,
+    /// `--risk-level`, passed only when not Normal, so the default command
+    /// line stays what an older brain understands.
+    pub risk_level: RiskLevel,
 }
 
 impl BrainOptions {
@@ -55,6 +58,7 @@ impl BrainOptions {
             stt: s.stt.clone(),
             stt_language: s.stt_language.clone(),
             compat_base_url: s.custom_endpoint.as_ref().map(|c| c.base_url.clone()),
+            risk_level: s.risk_level,
         }
     }
 
@@ -73,6 +77,10 @@ impl BrainOptions {
                 out.push(flag.to_string());
                 out.push(v.clone());
             }
+        }
+        if self.risk_level != RiskLevel::Normal {
+            out.push("--risk-level".to_string());
+            out.push(self.risk_level.as_str().to_string());
         }
         Ok(out)
     }
@@ -632,6 +640,45 @@ mod tests {
     }
 
     #[test]
+    fn risk_level_becomes_a_serve_arg_unless_normal() {
+        let args = |l: RiskLevel| {
+            let s = Settings {
+                risk_level: l,
+                ..Settings::default()
+            };
+            BrainOptions::from_settings(&s).serve_args().unwrap()
+        };
+        assert!(args(RiskLevel::Normal).is_empty());
+        assert_eq!(args(RiskLevel::Careful), ["--risk-level", "careful"]);
+        assert_eq!(args(RiskLevel::Relaxed), ["--risk-level", "relaxed"]);
+        let o = BrainOptions {
+            stt: Some("parakeet:v3".into()),
+            risk_level: RiskLevel::Careful,
+            ..BrainOptions::default()
+        };
+        assert_eq!(
+            o.serve_args().unwrap(),
+            ["--stt", "parakeet:v3", "--risk-level", "careful"]
+        );
+        let cmd = BrainLauncher::Script(PathBuf::from("/usr/bin/freefall"))
+            .serve_command(9000, &o)
+            .unwrap();
+        let argv: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            argv.ends_with(&["--risk-level".to_string(), "careful".to_string()]),
+            "{argv:?}"
+        );
+        // A level change is a brain change: the worker restarts the brain.
+        assert_ne!(
+            o,
+            BrainOptions {
+                risk_level: RiskLevel::Relaxed,
+                ..o.clone()
+            }
+        );
+    }
+
+    #[test]
     fn model_choices_become_checked_serve_args_and_env() {
         let o = BrainOptions {
             provider: Some("openai-compatible:qwen3".into()),
@@ -639,6 +686,7 @@ mod tests {
             stt: Some("parakeet:v3".into()),
             stt_language: Some("de".into()),
             compat_base_url: Some("https://llm.example.invalid/v1".into()),
+            risk_level: RiskLevel::Normal,
         };
         assert_eq!(
             o.serve_args().unwrap(),

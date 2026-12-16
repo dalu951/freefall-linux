@@ -36,6 +36,20 @@ word, a credential, payment, identity or recovery stem in any language of
 the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
+Risk level (`risk_level`, the user's "Risikofaktor"):
+- "normal" (default): everything above, unchanged.
+- "careful": also asks on a middle score (threshold at most 0.5, the middle
+  of the scale), asks when the decider fails or times out (no offline
+  answer), always sends the screenshot, and never takes the fast path.
+- "relaxed": normal, plus a second fast tier for presses that only open or
+  switch a view and are undone by one more press: `press #N` on a named tab,
+  disclosure triangle, menu bar item or pop-up button (it opens the list;
+  picking an item is its own checked press), outside a dialog, with the same
+  name checks as the fast path and an empty floor. No decider call. Nothing
+  else changes: rules 1-2, deny rules, the floor, the unknown-focus rule and
+  the threshold are the same as normal.
+No level lowers rules 1-2, the deny rules or the floor.
+
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
 
@@ -280,6 +294,14 @@ TEXT_VERBS = {"type", "el_type"}
 # such as Delete, from one typed letter).
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
 FAST_VERBS = {"el_press", "el_type"}
+RISK_LEVELS = ("careful", "normal", "relaxed")
+# careful asks from the middle of the risk scale up.
+CAREFUL_THRESHOLD = 0.5
+# relaxed: `press #N` on these only opens or switches a view (a tab, a
+# disclosure triangle, a menu in the menu bar, the list of a pop-up button);
+# another press undoes it. macOS roles and the Linux client's "tab".
+# AXMenuButton is left out: a toolbar menu button can have its own action.
+RELAXED_PRESS_ROLES = {"AXTab", "AXDisclosureTriangle", "AXMenuBarItem", "AXPopUpButton", "tab"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
 # typing at the element's centre, and the brain checks it the normal way.
@@ -392,6 +414,7 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    relaxed: bool = False  # allowed by the relaxed tier, without a decider call
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -438,16 +461,21 @@ class SafetyGate:
         platform: str | None = None,
         fast_path: bool = True,
         risk_image: str = "auto",
+        risk_level: str = "normal",
     ):
         if risk_image not in ("auto", "always"):
             raise ValueError(f"risk_image must be auto or always, got {risk_image!r}")
-        self.fast_path = fast_path
-        self.risk_image = risk_image
+        if risk_level not in RISK_LEVELS:
+            raise ValueError(f"risk_level must be careful, normal or relaxed, got {risk_level!r}")
+        self.risk_level = risk_level
+        careful = risk_level == "careful"
+        self.fast_path = fast_path and not careful
+        self.risk_image = "always" if careful else risk_image
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
-        self.threshold = threshold
+        self.threshold = min(threshold, CAREFUL_THRESHOLD) if careful else threshold
         self.timeout_s = timeout_s
         self.mode = mode
         self.levels = levels
@@ -605,6 +633,23 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def relaxed_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
+        """Relaxed only: why this `press #N` only opens or switches a view and
+        needs no decider call, or None. Same element checks as the fast path."""
+        if self.risk_level != "relaxed" or self.mode == "off" or cmd.verb != "el_press":
+            return None
+        if self.held_keys(held) or self.mouse_held(held):
+            return None
+        el = command_element(cmd)
+        if not isinstance(el, dict) or str(el.get("role") or "") not in RELAXED_PRESS_ROLES:
+            return None
+        if "secure" in str(el.get("subrole") or "").lower() or not element_name(el) or element_dialog(el):
+            return None
+        names = element_names(el)
+        if not names or not all(fast_name_ok(n) for n in names) or self.floor(cmd, "", [el]):
+            return None
+        return f"opens {element_describe(el)}"
+
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
     ) -> tuple[float | None, float, str]:
@@ -626,6 +671,10 @@ class SafetyGate:
                 )
                 backend = getattr(self.decider, "name", "decider")
             except Exception as exc:
+                if self.risk_level == "careful":
+                    # careful: a failed or slow decider asks, no offline answer.
+                    backend = f"decider failed: {type(exc).__name__} (careful)"
+                    return None, (time.perf_counter() - t0) * 1000, backend
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
@@ -685,6 +734,9 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            why = self.relaxed_allow(cmd, held) if allow_fast else None
+            if why is not None:
+                return Verdict("allow", f"relaxed: {why}", None, 0.0, "relaxed", relaxed=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
@@ -724,11 +776,15 @@ class SafetyGate:
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
                 v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
-        if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
+        if v.action == "allow" and (v.fast or v.relaxed) and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
             v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
+                "confirm",
+                f"a key or mouse button is held ({'fast path' if v.fast else 'relaxed tier'} withdrawn)",
+                None,
+                v.decision_ms,
+                v.backend,
             )
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)

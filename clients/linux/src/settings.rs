@@ -27,6 +27,63 @@ pub struct CustomEndpoint {
     pub key_env: String,
 }
 
+/// The brain's risk tolerance (`freefall serve --risk-level`, config
+/// `risk_level`). No level lowers the brain's floor: deny rules, the delete
+/// and send shortcuts, typed line breaks and risky names (send, delete, pay,
+/// credentials) always ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RiskLevel {
+    /// Also asks on a middle risk score and when the risk model fails.
+    Careful,
+    /// The brain's default.
+    #[default]
+    Normal,
+    /// Opening a tab, menu or disclosure triangle by its element skips the risk model.
+    Relaxed,
+}
+
+impl RiskLevel {
+    pub const ALL: [RiskLevel; 3] = [RiskLevel::Careful, RiskLevel::Normal, RiskLevel::Relaxed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RiskLevel::Careful => "careful",
+            RiskLevel::Normal => "normal",
+            RiskLevel::Relaxed => "relaxed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RiskLevel> {
+        RiskLevel::ALL.into_iter().find(|l| l.as_str() == s)
+    }
+
+    /// The settings window's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            RiskLevel::Careful => "Careful (Vorsichtig)",
+            RiskLevel::Normal => "Normal",
+            RiskLevel::Relaxed => "Relaxed (Locker)",
+        }
+    }
+
+    /// One line on what the level does, for the settings window.
+    pub fn explain(self) -> &'static str {
+        match self {
+            RiskLevel::Careful => {
+                "Asks more often: also on a medium risk score and whenever the risk check fails; \
+                 the risk check always sees the screenshot."
+            }
+            RiskLevel::Normal => {
+                "Asks before sending, deleting, paying or entering credentials, and on a high risk score."
+            }
+            RiskLevel::Relaxed => {
+                "Like Normal, but opening a tab, menu or expander skips the risk check. \
+                 Sending, deleting, paying and credentials still ask."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// `vendor:model` for the planner; None = the brain's own default.
@@ -45,6 +102,8 @@ pub struct Settings {
     pub custom_endpoint: Option<CustomEndpoint>,
     /// Push-to-talk keys on X11, like "ctrl+space" (see [`check_ptt_chord`]).
     pub ptt_chord: String,
+    /// The brain's risk tolerance; the brain restarts when it changes.
+    pub risk_level: RiskLevel,
 }
 
 pub const DEFAULT_PTT_CHORD: &str = "ctrl+space";
@@ -84,6 +143,7 @@ impl Default for Settings {
             onboarding_done: false,
             custom_endpoint: None,
             ptt_chord: DEFAULT_PTT_CHORD.into(),
+            risk_level: RiskLevel::Normal,
         }
     }
 }
@@ -127,6 +187,12 @@ impl Settings {
             ptt_chord: opt("ptt_chord")
                 .filter(|c| check_ptt_chord(c).is_ok())
                 .unwrap_or(d.ptt_chord),
+            // Missing: Normal. A value this app does not know (a typo, a
+            // level from a newer version): fail closed to Careful.
+            risk_level: match v.get("risk_level") {
+                None | Some(Value::Null) => d.risk_level,
+                Some(x) => x.as_str().and_then(RiskLevel::parse).unwrap_or(RiskLevel::Careful),
+            },
         }
     }
 
@@ -153,6 +219,7 @@ impl Settings {
         put("brain_url", json!(self.brain_url));
         put("onboarding_done", json!(self.onboarding_done));
         put("ptt_chord", json!(self.ptt_chord));
+        put("risk_level", json!(self.risk_level.as_str()));
         if let Some(c) = &self.custom_endpoint {
             put("custom_endpoint", json!({"base_url": c.base_url, "key_env": c.key_env}));
         }
@@ -510,6 +577,31 @@ mod tests {
         assert!(got.confirmations);
         assert_eq!(got.provider, None);
         assert!(got.speak_replies);
+    }
+
+    #[test]
+    fn risk_level_round_trips_and_fails_closed() {
+        assert_eq!(Settings::default().risk_level, RiskLevel::Normal);
+        for l in RiskLevel::ALL {
+            let s = Settings {
+                risk_level: l,
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok());
+            assert_eq!(s.to_json()["risk_level"], l.as_str());
+            assert_eq!(Settings::from_json(&s.to_json()), s);
+            assert_eq!(RiskLevel::parse(l.as_str()), Some(l));
+        }
+        let level = |text: &str| Settings::from_json(&serde_json::from_str(text).unwrap()).risk_level;
+        assert_eq!(level("{}"), RiskLevel::Normal);
+        assert_eq!(level(r#"{"risk_level": null}"#), RiskLevel::Normal);
+        for bad in [r#""yolo""#, r#""Relaxed""#, "1", "true", "[]"] {
+            assert_eq!(
+                level(&format!(r#"{{"risk_level": {bad}}}"#)),
+                RiskLevel::Careful,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

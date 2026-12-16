@@ -82,6 +82,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "risk_image",
+        "risk_level",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -200,6 +201,13 @@ class Config:
     # and the risky-name floor (send, delete, pay, credentials) still apply.
     # "always": every risk question carries the screenshot.
     risk_image: str = "auto"
+    # Risk tolerance (docs: safety/gate.py). "normal": as described above.
+    # "careful": also asks on a middle score and when the decider fails or
+    # times out, always sends the screenshot, never takes the fast path.
+    # "relaxed": normal, plus no decider call for `press #N` on a named tab,
+    # disclosure triangle, menu bar item or pop-up button. No level lowers the
+    # deny rules, the send/delete shortcuts or the risky-name floor.
+    risk_level: str = "normal"
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -337,6 +345,8 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
     if key == "risk_image" and value not in ("auto", "always"):
         raise ValueError(f"config 'risk_image' must be auto or always, got {value!r}")
+    if key == "risk_level" and value not in ("careful", "normal", "relaxed"):
+        raise ValueError(f"config 'risk_level' must be careful, normal or relaxed, got {value!r}")
     return value
 
 

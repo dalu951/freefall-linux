@@ -15,7 +15,7 @@ use gtk4 as gtk;
 use super::model::{self, SpeechLine};
 use super::{App, Bg, label};
 use crate::brain_proc::{self, BrainLauncher};
-use crate::settings::{CustomEndpoint, Settings};
+use crate::settings::{CustomEndpoint, RiskLevel, Settings};
 use crate::ui_state::UiEvent;
 
 const LOG_TAIL: usize = 64 * 1024;
@@ -466,6 +466,9 @@ fn safety_page(app: &App, drive: &gtk::Label) -> gtk::Box {
     }
     p.append(&revoke);
 
+    p.append(&heading("Risk level"));
+    p.append(&risk_level_box(app));
+
     p.append(&heading("Push-to-talk keys (X11)"));
     p.append(&label(
         "Hold these keys anywhere to talk, e.g. ctrl+space or super+shift+f9. On Wayland the desktop asks \
@@ -518,6 +521,102 @@ fn safety_page(app: &App, drive: &gtk::Label) -> gtk::Box {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     outer.append(&scroll);
     outer
+}
+
+/// Careful / Normal / Relaxed, one line each. Relaxed asks first; a new
+/// level is saved and the brain this app started restarts with it.
+fn risk_level_box(app: &App) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let status = label("");
+    let current = app.settings.borrow().risk_level;
+    let mut radios: Vec<(RiskLevel, gtk::CheckButton)> = Vec::new();
+    for l in RiskLevel::ALL {
+        let r = gtk::CheckButton::with_label(l.label());
+        if let Some((_, first)) = radios.first() {
+            r.set_group(Some(first));
+        }
+        r.set_active(l == current);
+        let why = label(l.explain());
+        why.add_css_class("dim-label");
+        why.set_margin_start(28);
+        b.append(&r);
+        b.append(&why);
+        radios.push((l, r));
+    }
+    b.append(&status);
+    let radios = Rc::new(radios);
+    for (l, r) in radios.iter() {
+        let (l, w, radios, status) = (*l, weak(app), radios.clone(), status.clone());
+        r.connect_toggled(move |r| {
+            let Some(app) = w.upgrade() else { return };
+            let was = app.settings.borrow().risk_level;
+            if !r.is_active() || l == was {
+                return;
+            }
+            if l != RiskLevel::Relaxed {
+                set_risk_level(&app, l, &status);
+                return;
+            }
+            // Relaxed asks first; Cancel or closing the dialog keeps the old level.
+            let revert = {
+                let radios = radios.clone();
+                move || {
+                    if let Some((_, old)) = radios.iter().find(|(x, _)| *x == was) {
+                        old.set_active(true);
+                    }
+                }
+            };
+            let Some(parent) = r.root().and_downcast::<gtk::Window>() else {
+                revert();
+                return;
+            };
+            let (dialog, body) = super::modal(&parent, "Use Relaxed?");
+            body.append(&label(
+                "Relaxed skips the risk check when Freefall opens a tab, a menu or an expander by its name. \
+                 Sending, deleting, paying and entering credentials still ask. Use Relaxed?",
+            ));
+            let cancel = gtk::Button::with_label("Cancel");
+            let ok = gtk::Button::with_label("Use Relaxed");
+            ok.add_css_class("destructive-action");
+            body.append(&super::button_row(&cancel, &ok));
+            dialog.set_default_widget(Some(&cancel));
+            let chosen = Rc::new(Cell::new(false));
+            {
+                let (dialog, chosen, w, status) = (dialog.clone(), chosen.clone(), w.clone(), status.clone());
+                ok.connect_clicked(move |_| {
+                    chosen.set(true);
+                    if let Some(app) = w.upgrade() {
+                        set_risk_level(&app, RiskLevel::Relaxed, &status);
+                    }
+                    dialog.close();
+                });
+            }
+            {
+                let dialog = dialog.clone();
+                cancel.connect_clicked(move |_| dialog.close());
+            }
+            dialog.connect_close_request(move |_| {
+                if !chosen.get() {
+                    revert();
+                }
+                glib::Propagation::Proceed
+            });
+            dialog.present();
+        });
+    }
+    b
+}
+
+fn set_risk_level(app: &App, l: RiskLevel, status: &gtk::Label) {
+    app.settings.borrow_mut().risk_level = l;
+    app.save_settings();
+    app.reconfigure();
+    status.set_text(&format!(
+        "Saved: {}. A brain this app started restarts with it; a brain you run yourself needs \
+         --risk-level {}.",
+        l.label(),
+        l.as_str()
+    ));
 }
 
 fn copy_row(text: &str) -> gtk::Box {

@@ -300,7 +300,12 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
-def build_context(
+def build_context(**kw) -> str:
+    """The user message of one planner turn (build_context_blocks, joined)."""
+    return "\n".join(b for b in build_context_blocks(**kw) if b)
+
+
+def build_context_blocks(
     *,
     task: str,
     frame: Frame,
@@ -322,11 +327,13 @@ def build_context(
     app_notes: tuple[str, list[str]] | None = None,
     stable_first: bool = False,
     examples: list[str] | None = None,
-) -> str:
-    """The user message of one planner turn. `stable_first` puts the parts
-    that rarely change (hints, then the element table) before the task and
-    the turn's own state, so a server's prefix cache covers most of the
-    prompt from one turn, and one task, to the next."""
+    element_changes: list[str] | None = None,
+) -> list[str]:
+    """The user message of one planner turn, in blocks. `stable_first` puts
+    the parts that rarely change first, each its own block: the hints, then
+    the element table; then the task, its examples and the turn's own state.
+    A server's prefix cache can then keep the first blocks from one turn, and
+    one task, to the next, and they can be sent ahead while the user speaks."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
@@ -365,13 +372,25 @@ def build_context(
         more = ", more not listed" if elements_truncated else ""
         table.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         table.extend(elements)
-    # Examples first: they change only with the task and turn, not with the screen.
+    head: list[str] = []
     if stable_first:
-        lines = [*(examples or []), *(hints or []), *table, *lines]
+        # The task's examples after the table: hints and table stay the same
+        # from one task to the next, the examples do not.
+        head = ["\n".join(hints or []), "\n".join(table)]
+        lines = [*(examples or []), *lines]
     elif examples:
         lines = [*examples, *lines]
     if not stable_first:
         lines.extend(table)
+    if element_changes is not None:
+        # The table above is the run's first one (the server keeps it cached);
+        # what differs on the screen now follows here.
+        lines.append(
+            "Elements now differ from the list above in these lines (new or changed; others unchanged):"
+            if element_changes
+            else "Elements: unchanged since the list above."
+        )
+        lines.extend(element_changes)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:
@@ -390,4 +409,4 @@ def build_context(
             'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
         )
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
-    return "\n".join(lines)
+    return [*head, "\n".join(lines)]

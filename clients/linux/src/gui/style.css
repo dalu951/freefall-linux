@@ -1,0 +1,248 @@
+/* Freefall window: calm, card-based, follows the system's light or dark theme
+   (colors come from the theme or from currentColor, never fixed text colors). */
+
+window.freefall {
+  font-size: 10.5pt;
+}
+
+/* Header: status pill on the left, settings on the right. */
+.status-pill {
+  padding: 4px 12px 4px 10px;
+  border-radius: 999px;
+  background: alpha(currentColor, 0.07);
+  font-weight: 600;
+}
+
+.status-pill .dot {
+  font-size: 9pt;
+}
+
+.privacy-chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid alpha(currentColor, 0.12);
+  font-size: 9pt;
+  opacity: 0.75;
+}
+
+.flat-icon {
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 999px;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.flat-icon:hover {
+  background: alpha(currentColor, 0.08);
+}
+
+/* Banners for errors and notices. */
+.banner {
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+
+.banner.error-banner {
+  background: alpha(#e01b24, 0.12);
+}
+
+.banner.notice-banner {
+  background: alpha(#e5a50a, 0.14);
+}
+
+/* The activity feed. */
+.feed-area {
+  background: none;
+  border: none;
+}
+
+list.feed {
+  background: none;
+}
+
+list.feed > row {
+  padding: 0;
+  background: none;
+}
+
+list.feed > row:hover {
+  background: none;
+}
+
+.feed-row {
+  padding: 6px 4px;
+}
+
+.feed-icon {
+  min-width: 22px;
+  font-weight: 700;
+}
+
+.feed-task {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: alpha(currentColor, 0.06);
+  font-weight: 600;
+}
+
+.feed-said {
+  padding: 10px 14px;
+  border-radius: 16px 16px 16px 4px;
+  background: alpha(@theme_selected_bg_color, 0.16);
+}
+
+.feed-ok .feed-icon {
+  color: #2ec27e;
+}
+
+.feed-fail .feed-icon,
+.feed-fail {
+  color: #e01b24;
+}
+
+.feed-step,
+.feed-note {
+  opacity: 0.72;
+  font-size: 9.5pt;
+}
+
+.empty-state {
+  padding: 40px 24px;
+}
+
+.empty-title {
+  font-size: 13pt;
+  font-weight: 700;
+}
+
+.empty-hint {
+  opacity: 0.65;
+}
+
+/* Live status line above the composer: spinner and elapsed seconds. */
+.live-status {
+  padding: 0 6px;
+  opacity: 0.8;
+  font-size: 9.5pt;
+}
+
+/* The composer card: task field, microphone and Stop. */
+.composer {
+  padding: 6px 6px 6px 14px;
+  border-radius: 20px;
+  background: alpha(currentColor, 0.06);
+  border: 1px solid alpha(currentColor, 0.1);
+}
+
+.composer:focus-within {
+  border-color: alpha(@theme_selected_bg_color, 0.8);
+}
+
+.composer entry {
+  background: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  min-height: 36px;
+  padding: 0;
+}
+
+.round {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 999px;
+}
+
+.mic.suggested-action {
+  background: @theme_selected_bg_color;
+}
+
+button.stop-pill {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: #e01b24;
+  color: white;
+  font-weight: 700;
+  border: none;
+  box-shadow: none;
+}
+
+button.stop-pill:hover {
+  background: shade(#e01b24, 1.12);
+}
+
+.level {
+  min-height: 3px;
+}
+
+.level trough,
+.level block {
+  min-height: 3px;
+  border-radius: 999px;
+}
+
+/* Mode and scope as small pickers under the composer. */
+.pickers dropdown > button,
+.pickers button {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 9.5pt;
+}
+
+.picker-label {
+  opacity: 0.6;
+  font-size: 9pt;
+}
+
+/* The confirmation before a risky action. */
+.confirm-body {
+  padding: 4px;
+}
+
+.confirm-icon {
+  color: #e5a50a;
+}
+
+.confirm-title {
+  font-size: 13pt;
+  font-weight: 700;
+}
+
+.confirm-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: alpha(currentColor, 0.06);
+  font-family: monospace;
+}
+
+.pill-button {
+  min-height: 36px;
+  padding: 0 18px;
+  border-radius: 999px;
+}
+
+.task-state {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 8.5pt;
+  font-weight: 700;
+  background: alpha(currentColor, 0.1);
+}
+
+.task-state.running {
+  background: alpha(@theme_selected_bg_color, 0.25);
+}
+
+.task-state.done {
+  background: alpha(#2ec27e, 0.22);
+}
+
+.task-state.failed {
+  background: alpha(#e01b24, 0.2);
+}

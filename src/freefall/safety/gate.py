@@ -418,8 +418,24 @@ def clears_input(text: str) -> bool:
     return any(CLEARS_INPUT.search(r.strip()) for r in readings(text))
 
 
-# One calculator or dial pad key: a digit, separator or operator.
-KEYPAD_TITLE = re.compile(r"[0-9]|[.,]|[+\-−×x*/÷=%]|\u200e?\(\s?\)|[()]|±|√")
+# One calculator or dial pad key: a digit, separator, operator or clear (C, AC, CE).
+KEYPAD_TITLE = re.compile(r"C|AC|CE|[0-9]|[.,]|[+\-−×x*/÷=%]|\u200e?\(\s?\)|[()]|±|√")
+
+
+# A calculator's clear key: titled C, AC or CE and, if it has a label at all,
+# labelled as clearing the display or entry ("Löschen [Escape]", "Clear all"),
+# which the floor reads as a delete.
+CLEAR_TITLE = re.compile(r"C|AC|CE")
+CLEAR_LABEL = re.compile(
+    r"((alles|anzeige|eingabe)\s+)?(löschen|leeren)|clear(\s+(all|entry|display))?|all\s+clear",
+    re.I,
+)
+
+
+def clear_key(el) -> bool:
+    title = str(el.get("title") or "").strip()
+    label = re.sub(r"\s*\[[^\]]*\]\s*$", "", str(el.get("label") or el.get("description") or "")).strip()
+    return bool(CLEAR_TITLE.fullmatch(title)) and (not label or bool(CLEAR_LABEL.fullmatch(label)))
 
 
 # A price on a button or menu item (Leihen 3,99 €, Donate $10): it pays.
@@ -839,8 +855,9 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
-        if cmd.verb == "el_press" and self.keypad_key(el) and not self.floor(cmd, "", [el]):
-            return f"keypad key {element_describe(el)}"
+        if cmd.verb == "el_press" and self.keypad_key(el):
+            if not self.floor(cmd, "", [el]) or clear_key(el):
+                return f"keypad key {element_describe(el)}"
         if not self.fast_field(el) or self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)

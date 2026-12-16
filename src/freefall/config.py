@@ -115,6 +115,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # examples back on or loosen when they apply.
         "task_examples",
         "task_examples_min",
+        "prewarm",
+        "macros",
     }
 )
 
@@ -285,6 +287,16 @@ class Config:
     # words match well enough (task_examples_min of them). False: never.
     task_examples: bool = True
     task_examples_min: float = 0.4
+    # Background mode: send the planner prompt's unchanging start (system
+    # prompt, hints, element table) ahead while the user speaks or types, so
+    # a server with a prefix cache answers the task about a second sooner.
+    # One extra request per changed screen, one output token each.
+    prewarm: bool = True
+    # Learned runs: a task that worked is kept (data_dir/macros.jsonl, only
+    # presses by name, keys, typing, open and wait) and the same task later
+    # plays those lines back as its first turn, without waiting for the
+    # model; the model then checks the result and finishes. False: never.
+    macros: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

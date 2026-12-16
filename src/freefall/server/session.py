@@ -154,6 +154,9 @@ def failure_message(result) -> str:
     return text[:300]
 
 
+# Prewarm after the element table settles: the user may still be clicking.
+PREWARM_DELAY_S = 0.6
+
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
@@ -193,6 +196,8 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        self.prewarming = None  # Brain.prewarm before a task
+        self.prewarmed = None  # the element table it was sent for
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -377,6 +382,8 @@ class Session:
                 self.audio.clear()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                self.start_prewarm()  # the user started speaking
             self.audio.extend(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
@@ -568,6 +575,7 @@ class Session:
                 if not self.element_tables:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
+                self.start_prewarm(delay=PREWARM_DELAY_S)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -646,7 +654,34 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def start_prewarm(self, delay: float = 0.0) -> None:
+        """Before a task: send the planner's unchanging prompt start ahead
+        (Brain.prewarm), so the task's first turn answers sooner. When the
+        user starts speaking, and when the app's element table changed while
+        no task runs (after `delay`, once per table). Background mode only."""
+        if not (getattr(self.cfg, "prewarm", False) and self.mode == "background" and self.element_tables):
+            return
+        if self.local or self.turn_busy() or (self.prewarming is not None and not self.prewarming.done()):
+            return
+        table = self.elements.latest
+        if table is None or table is self.prewarmed:
+            return
+        self.prewarmed = table
+
+        async def warm():
+            if delay:
+                await asyncio.sleep(delay)
+                if self.turn_busy() or self.elements.latest is not table:
+                    self.prewarmed = None  # a newer table or a task: that one counts
+                    return
+            await self.brain(planning=True, warm_only=True).prewarm()
+
+        try:
+            self.prewarming = asyncio.get_running_loop().create_task(warm())
+        except Exception:
+            self.prewarming = None  # no event loop (unit tests) or no planner yet
+
+    def brain(self, provider=None, decider=None, planning=False, model=None, warm_only=False):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
@@ -705,7 +740,7 @@ class Session:
                 b.hints.append(BACKGROUND_HINT)
             elif platform == "linux":
                 b.hints.append(LINUX_BACKGROUND_HINT)
-        if planning and self.draw_notes:
+        if planning and self.draw_notes and not warm_only:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
         # ax_focus (app text: a name and dialog text) is for the safety gate

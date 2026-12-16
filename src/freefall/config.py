@@ -115,6 +115,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # examples back on or loosen when they apply.
         "task_examples",
         "task_examples_min",
+        "prewarm",
     }
 )
 
@@ -285,6 +286,11 @@ class Config:
     # words match well enough (task_examples_min of them). False: never.
     task_examples: bool = True
     task_examples_min: float = 0.4
+    # Background mode: send the planner prompt's unchanging start (system
+    # prompt, hints, element table) ahead while the user speaks or types, so
+    # a server with a prefix cache answers the task about a second sooner.
+    # One extra request per changed screen, one output token each.
+    prewarm: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

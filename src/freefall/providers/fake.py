@@ -59,7 +59,7 @@ class FakeProvider:
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
         self.timing = StreamTiming()
-        self.calls.append({"messages": messages, "images": len(images)})
+        self.calls.append({"messages": messages, "images": len(images), "max_tokens": max_tokens})
         idx = min(len(self.calls) - 1, len(self.scripts) - 1)
         text = self.scripts[idx]
         if self.model == "demo" and text == DEMO_SCRIPT and images:

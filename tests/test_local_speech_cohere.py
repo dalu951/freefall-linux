@@ -127,6 +127,8 @@ class FakeTensor(dict):
 
 @pytest.fixture
 def fake_torch(monkeypatch):
+    # The model turns PCM into arrays with numpy (part of the cohere-stt extra).
+    pytest.importorskip("numpy")
     seen = {"threads": None, "requests": [], "loaded": []}
     cuda = types.SimpleNamespace(is_available=lambda: seen.get("cuda", False))
 

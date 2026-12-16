@@ -159,6 +159,10 @@ class Model:
         kw = {"revision": m.revision, "local_files_only": True}
         self.processor = AutoProcessor.from_pretrained(m.repo, **kw)
         model = AutoModelForSpeechSeq2Seq.from_pretrained(m.repo, dtype=self.dtype, **kw)
+        # The checkpoint's generation config sets max_length too; with our
+        # max_new_tokens that logs a warning on every utterance.
+        if (gen := getattr(model, "generation_config", None)) is not None:
+            gen.max_length = None
         self.model = model.to(self.device).eval()
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:

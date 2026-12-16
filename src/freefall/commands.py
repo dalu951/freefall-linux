@@ -289,6 +289,24 @@ def _label(tail: str) -> str | None:
     return text
 
 
+def _by_name(elements, n: int, name: str) -> int | None:
+    """#n when its name is `name`, else the one element with that name."""
+
+    def fits(el) -> bool:
+        # Only something pressable: a calculator's history also lists "=" as text.
+        return (
+            isinstance(el, dict)
+            and str(el.get("role") or "").lower() not in {"text", "image", "axstatictext", "aximage"}
+            and element_name(el).strip().casefold() == name.strip().casefold()
+        )
+
+    if fits(elements.get(n)):
+        return n
+    table = getattr(elements, "elements", elements)
+    hits = [k for k, el in table.items() if fits(el) and el.get("enabled") is not False]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str, index: int, elements) -> Parsed | None:
     """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N "label"`."""
 
@@ -309,8 +327,17 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        if verb_raw in {"rightclick", "right_click"} or tail:
+        named = _label(tail) if tail and tail[0] in "\"'" else None
+        if verb_raw in {"rightclick", "right_click"} or (tail and named is None):
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
+        if named is not None and elements is not None:
+            # `press #N "name"`: the name the model meant. Small models slip
+            # on long numbered lists (live: #34 "5" written for "4"). When
+            # the name does not fit #N but fits exactly one element, that
+            # element is pressed; when it fits none or several, refuse.
+            n = _by_name(elements, n, named)
+            if n is None:
+                return bad(f'no single element named "{named}"; check the #N in this turn\'s list')
         kind = "el_press"
     elif verb == "focus":
         if tail:
@@ -389,6 +416,17 @@ def parse_line(
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
+
+    if verb in {"press", "click"} and elements is not None and rest[:1] in {'"', "'"}:
+        # `press "7"`: the element named 7 (a keypad key, a button), when
+        # exactly one enabled element has that name. Clearer than #N on a
+        # keypad, where a model writes #5 for the digit 5.
+        named = _label(rest)
+        n = _by_name(elements, 0, named) if named else None
+        if n is not None:
+            return _element_line("press", "press", m.group(1), f"#{n}", raw, index, elements)
+        if verb == "click":
+            return bad(f'no single element named "{named}"; use click #N from this turn\'s list')
 
     if verb == "point" and re.match(_NUM, rest):
         # Guide mode: show a place (the pointer overlay flies there with a label).
@@ -615,6 +653,10 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+# Special tokens of chat templates, never part of a command.
+TEMPLATE_TOKENS = re.compile(r"<\|(?:im_start|im_end|endoftext|eot_id|end)\|>")
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -631,6 +673,30 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    in_tool_call: bool = False
+
+    def _drop_template(self, line: str) -> str:
+        """Drop chat-template text some open models leak into plain output
+        (Qwen: `<tool_call>` blocks with an invented shell call, `<|im_end|>`).
+        It is never a command: without this, `type "x"<tool_call>` typed the
+        quotes and the tag, and the block's lines read as prose."""
+        out = ""
+        while line:
+            if self.in_tool_call:
+                end = line.find("</tool_call>")
+                if end < 0:
+                    return out
+                self.in_tool_call = False
+                line = line[end + len("</tool_call>") :]
+                continue
+            start = line.find("<tool_call>")
+            if start < 0:
+                out += line
+                break
+            out += line[:start]
+            self.in_tool_call = True
+            line = line[start + len("<tool_call>") :]
+        return TEMPLATE_TOKENS.sub("", out)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -653,7 +719,10 @@ class LineParser:
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
+        line = self._drop_template(line)
         stripped = line.strip()
+        if not stripped:
+            return []
         if stripped.startswith("```"):
             self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()

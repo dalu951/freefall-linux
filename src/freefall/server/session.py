@@ -21,7 +21,7 @@ from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -247,6 +247,10 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+        from ..training import recorder_for
+
+        # Opt-in: planner turns as local fine-tuning examples (training.py).
+        self.training = None if self.local else recorder_for(cfg, self.id)
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -557,9 +561,10 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                # Only from a client bound to one target app, or one that
+                # declared `ax.elements` for the active app in full screen
+                # (Linux): its tables hold that one app's elements (PROTOCOL.md).
+                if not self.element_tables:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -617,6 +622,15 @@ class Session:
             await self.emit("task.updated", **self.describe(t))
 
     @property
+    def element_tables(self):
+        """The client sends accessibility element tables: one bound target
+        app, or (capability `ax.elements` without a target) the app whose
+        window is active in a full-screen session."""
+        if self.local:
+            return False
+        return bool(self.target_app) or "ax.elements" in self.capabilities
+
+    @property
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
@@ -655,9 +669,10 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if self.element_tables else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            training=self.training,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -671,14 +686,19 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                text_first=self.mode == "background" and resolve_platform(self.platform) == "linux",
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
-        if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
-            b.hints.append(BACKGROUND_HINT)
+        if planning and not self.local and self.mode == "background":
+            platform = resolve_platform(self.platform)
+            if platform == "macos":
+                b.hints.append(BACKGROUND_HINT)
+            elif platform == "linux":
+                b.hints.append(LINUX_BACKGROUND_HINT)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -942,7 +962,7 @@ class Session:
                     grounder = None
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
-            elements = self.elements if self.target_app and not self.local else None
+            elements = self.elements if self.element_tables else None
             resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
@@ -1092,6 +1112,8 @@ class Session:
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
+            if self.training:
+                cleanup.callback(self.training.close)
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)

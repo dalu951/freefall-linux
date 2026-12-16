@@ -176,6 +176,19 @@ def test_early_step_done_ends_task_before_the_next_turn_acts():
     assert [t.command for t in result.timings] == ["click 10 10"]
 
 
+def test_a_turn_that_only_opened_an_app_is_not_judged_early():
+    # Live on Linux: after `open "Taschenrechner"` for "open the calculator
+    # and add 12 and 7", step_done said 0.95 because old results were on
+    # screen. The planner looks first; its own done is verified as usual.
+    scripts = ['open "Calculator"\n', 'done "x"\n']
+    decider = FakeDecider({"risk": 0, "step_done": 0.9}, delay_s=0.05)
+    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
+    brain.cfg.dry_run = False
+    result = asyncio.run(brain.run("t"))
+    assert result.turns == 2 and result.summary == "x"
+    assert len(provider.calls) == 2
+
+
 def test_early_step_done_below_threshold_lets_the_turn_act():
     scripts = ["click 10 10\n", 'click 20 20\ndone "x"\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.6}, delay_s=0.05)

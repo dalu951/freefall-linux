@@ -223,3 +223,13 @@ def test_language_reads_the_linux_language_list(monkeypatch):
     monkeypatch.setenv("LANGUAGE", "de_DE:en")
     monkeypatch.setenv("LANG", "C.UTF-8")
     assert local_speech.language(("en", "de")) == "de"
+
+
+def test_interpreter_line_names_the_appimage_runtime(tmp_path):
+    from freefall.cli import interpreter_line
+
+    (tmp_path / "AppRun").write_text("#!/bin/sh\n")
+    prefix = str(tmp_path / "python")
+    line = interpreter_line(f"{prefix}/bin/python3", prefix, prefix)
+    assert "bundled in the Freefall AppImage or .deb" in line
+    assert "not bundled" not in line

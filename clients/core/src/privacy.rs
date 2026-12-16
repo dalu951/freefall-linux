@@ -215,22 +215,35 @@ const CONTROLS: [&str; 13] = [
     "terminal",
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
+/// Controls whose text children are their own label (not page content).
+const LABELLED: [&str; 6] = ["button", "link", "tab", "menuitem", "checkbox", "radio"];
 
-/// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
+/// Build the numbered element table of the bound target: controls (enabled
+/// or not, so a button turning enabled renumbers nothing), then text and
+/// images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
+    // `in_control`: a text inside a button or other control is that control's
+    // own label (GTK 4 lists it as a child); listing it again only adds noise.
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        in_control: bool,
+        out: &mut Vec<(u8, &'a AxNode)>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
-            Some(if n.enabled { 0 } else { 1 })
-        } else if CONTENT.contains(&n.role.as_str()) {
+            // Enabled or not, one group: a button turning enabled (Undo after
+            // the first key) must not renumber every element after it.
+            Some(0)
+        } else if CONTENT.contains(&n.role.as_str()) && !in_control {
             Some(2)
         } else {
             None
@@ -239,11 +252,17 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             out.push((g, n));
         }
         for c in &n.children {
-            walk(c, binding, frame, out);
+            walk(
+                c,
+                binding,
+                frame,
+                in_control || LABELLED.contains(&n.role.as_str()),
+                out,
+            );
         }
     }
     for r in roots {
-        walk(r, binding, frame, &mut found);
+        walk(r, binding, frame, false, &mut found);
     }
     found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
@@ -399,6 +418,27 @@ mod tests {
     }
 
     #[test]
+    fn a_label_inside_a_button_is_not_listed_twice() {
+        let mut seven = node("button", "7", APP, [0, 0, 20, 20]);
+        seven.children.push(node("text", "7", APP, [2, 2, 10, 10]));
+        let mut doc = node("document", "Page", APP, [0, 30, 200, 100]);
+        doc.children.push(node("text", "Hello", APP, [5, 40, 50, 10]));
+        let root = AxNode {
+            role: "window".into(),
+            owner: Some(APP),
+            rect: [0, 0, 300, 300],
+            children: vec![seven, doc],
+            ..Default::default()
+        };
+        let (table, _) = element_table(&[root], APP, [300, 300]);
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(names, [("button", "7"), ("document", "Page"), ("text", "Hello")]);
+    }
+
+    #[test]
     fn element_table_holds_only_the_target_and_skips_secure_fields() {
         let mut login = node("group", "login", APP, [0, 0, 400, 300]);
         let mut password = node("field", "Password", APP, [10, 50, 200, 20]);
@@ -423,9 +463,10 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                (1, "User".to_string(), None),
-                (2, "Sign in".to_string(), None),
-                (3, "Later".to_string(), Some(false)),
+                // Reading order, enabled or not (Later sits above User).
+                (1, "Later".to_string(), Some(false)),
+                (2, "User".to_string(), None),
+                (3, "Sign in".to_string(), None),
                 (4, "Welcome".to_string(), None),
             ]
         );

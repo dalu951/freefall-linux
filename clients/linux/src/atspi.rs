@@ -21,7 +21,7 @@ pub fn role(name: &str) -> (&'static str, bool) {
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" => ("field", false),
+        "text" | "text box" | "entry" | "editbar" => ("field", false), // GTK 4 says "text box"
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
         "page tab" => ("tab", false),
@@ -53,6 +53,7 @@ pub const ROLE_DOCUMENT_WEB: u32 = 95;
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const ACTIVE: u32 = 1;
     pub const ENABLED: u32 = 8;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
@@ -213,6 +214,41 @@ pub fn target_apps(
     Ok(out)
 }
 
+/// Titles of the target's top-level windows (children of its app roots).
+pub fn window_titles(src: &mut dyn Source, target: TargetBinding, probe: &dyn ProcessProbe) -> Vec<String> {
+    let mut out = Vec::new();
+    for app in target_apps(src, target, probe).unwrap_or_default() {
+        for w in src.children(&app).unwrap_or_default() {
+            if let Ok(i) = src.info(&w)
+                && !i.name.trim().is_empty()
+            {
+                out.push(i.name);
+            }
+        }
+    }
+    out
+}
+
+/// The app with the active top-level window (state ACTIVE on a child of
+/// its root), bound to its pid and start time. None when no app says so.
+pub fn active_app(src: &mut dyn Source, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
+    for app in src.apps().ok()? {
+        let active = src.children(&app).unwrap_or_default().iter().any(|w| {
+            src.info(w)
+                .map(|i| has_state(&i.states, state::ACTIVE))
+                .unwrap_or(false)
+        });
+        if active {
+            let pid = src.pid(&app.bus)?;
+            return Some(TargetBinding {
+                pid,
+                start_time: probe.start_time(pid)?,
+            });
+        }
+    }
+    None
+}
+
 struct Walk<'a> {
     src: &'a mut dyn Source,
     target: TargetBinding,
@@ -359,6 +395,7 @@ pub mod tests {
         // in a terminal runs a command, so it gets its own role.
         assert_eq!(role("terminal"), ("terminal", false));
         assert_eq!(role("entry"), ("field", false));
+        assert_eq!(role("text box"), ("field", false));
     }
 
     #[test]
@@ -617,6 +654,25 @@ pub mod tests {
         fn start_time(&self, pid: u32) -> Option<u64> {
             self.0.get(&pid).copied()
         }
+    }
+
+    #[test]
+    fn the_active_app_is_the_one_whose_window_is_active() {
+        let mut bus = FakeBus::fixture();
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        assert_eq!(active_app(&mut bus, &probe), None, "no window is active");
+        let w = obj(":1.5", "/w");
+        bus.nodes.get_mut(&w).unwrap().0.states[0] |= 1 << state::ACTIVE;
+        assert_eq!(
+            active_app(&mut bus, &probe),
+            Some(TargetBinding { pid: 10, start_time: 7 })
+        );
+        let gone = Alive(HashMap::from([(20, 9)]));
+        assert_eq!(
+            active_app(&mut bus, &gone),
+            None,
+            "an app whose process is gone binds nothing"
+        );
     }
 
     #[test]

@@ -108,13 +108,26 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
-            out.append(f"{line} @{cx},{cy}")
+            # No size: the client knows no position (full screen on Wayland,
+            # where AT-SPI extents are window-relative). Pressed by name only.
+            out.append(line if el["w"] <= 0 and el["h"] <= 0 else f"{line} @{cx},{cy}")
         return out
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for el in list(self.elements.values())[:limit]:
+        # What shows a result first: values (a display field), then text and
+        # labels, then the controls. A calculator's 40 first elements were
+        # its keypad, so the history ("345×12 = 4140") never reached a judge.
+        els = [el for el in self.elements.values() if element_name(el) or el.get("value")]
+
+        def rank(el: dict) -> int:
+            if el.get("value"):
+                return 0
+            role = element_role(el)
+            return 1 if role in STATE_TEXT_ROLES else 2
+
+        for el in sorted(els, key=rank)[:limit]:
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue
@@ -123,6 +136,10 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+# Roles that show content rather than act (a judge reads them before buttons).
+STATE_TEXT_ROLES = {"text", "statictext", "label", "heading", "paragraph", "cell"}
 
 
 def parse_table(data: dict) -> ElementTable:
@@ -150,8 +167,11 @@ def parse_table(data: dict) -> ElementTable:
         if n is None or n < 1 or role is None or None in box or n in out:
             raise ValueError("invalid element")
         x, y, ew, eh = box
-        if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
+        positionless = box == [0, 0, 0, 0]
+        if not positionless and (ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h)):
             continue  # not on the frame: the model cannot see it, so it does not get it
+        # All zero: the client lists the active app's elements but knows no
+        # position (full screen on Wayland). Pressed by name; never under a point.
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
         for k in TEXT_KEYS:
             v = _clean_text(e.get(k))

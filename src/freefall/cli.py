@@ -1417,6 +1417,11 @@ def build_parser() -> argparse.ArgumentParser:
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
+    serve.add_argument(
+        "--record-training",
+        action="store_true",
+        help="keep planner turns (screenshots, prompts, answers) as local fine-tuning examples in DATA_DIR/training",
+    )
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
         "--risk-level",
@@ -1643,6 +1648,8 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     p = Path(prefix)
     if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
         origin = "bundled in Freefall.app"
+    elif p.name == "python" and (p.parent / "AppRun").exists():
+        origin = "bundled in the Freefall AppImage or .deb"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
     else:
@@ -1676,6 +1683,8 @@ def cmd_serve(args):
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
+    if getattr(args, "record_training", False):
+        cfg.record_training = True
     print(interpreter_line(), flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)

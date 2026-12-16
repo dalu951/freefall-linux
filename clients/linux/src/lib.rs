@@ -31,6 +31,7 @@ pub mod atspi;
 pub mod audio;
 pub mod ax;
 pub mod brain_proc;
+pub mod desktop_shortcut;
 pub mod display;
 pub mod evdev;
 pub mod input;
@@ -65,6 +66,8 @@ pub mod pw;
 pub mod pw_audio;
 #[cfg(target_os = "linux")]
 pub mod tray_dbus;
+#[cfg(target_os = "linux")]
+pub mod wl_window;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -108,6 +111,17 @@ pub struct Real {
     pub monitor: Option<ChannelMonitor>,
     /// Hold this until the session ends.
     pub keep_alive: KeepAlive,
+    /// Full screen with the active app's elements (AT-SPI reachable and not
+    /// turned off with FREEFALL_FULLSCREEN_AX=0): set `ax_full_screen`.
+    pub ax_full_screen: bool,
+}
+
+/// Full screen reads the active app's elements unless FREEFALL_FULLSCREEN_AX=0.
+pub fn full_screen_ax_wanted(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    !matches!(
+        env("FREEFALL_FULLSCREEN_AX").as_deref().map(str::trim),
+        Some("0" | "off" | "false" | "no")
+    )
 }
 
 /// A started monitor whose guard must outlive the session: the guard goes
@@ -195,7 +209,7 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
         Some(m) => Ok(m),
         None if mode.posts_nothing() => Ok(ChannelMonitor::idle()),
         None => Err(format!(
-            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland), and none is available",
+            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland: the GlobalShortcuts portal, /dev/input or a COSMIC shortcut), and none is available",
             mode.as_str()
         )),
     }
@@ -211,6 +225,11 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        ax_full_screen: real.ax_full_screen,
+        // As in the window: `open "Name"` starts apps from .desktop entries.
+        launcher: AppLauncher::desktop()
+            .ok()
+            .map(|l| Box::new(l) as Box<dyn freefall_client_core::backend::Launcher>),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -321,6 +340,53 @@ mod linux {
             .collect()
     }
 
+    /// The target's window through the compositor's own capture protocols,
+    /// or None (then the portal is used).
+    fn window_capture(target: TargetBinding) -> Option<wl_window::WindowCapture> {
+        let wl = wl_window::WindowCapturer::connect().ok()?;
+        let mut src = atspi_dbus::DbusSource::connect().ok()?;
+        let titles = Box::new(move || atspi::window_titles(&mut src, target, &ProcProbe));
+        Some(wl_window::WindowCapture::new(wl, target, titles))
+    }
+
+    /// Last stop path on Wayland: a desktop shortcut (COSMIC) that runs
+    /// `freefall-linux --stop`. The call reaches the window's own control
+    /// (it stops the session there) or, in a CLI run, a control served here
+    /// that turns it into a stop for this run. The sender stays alive for
+    /// the run, so the monitor does not read as dead.
+    fn desktop_stop(tx: std::sync::mpsc::Sender<Signal>, keep: &mut KeepAlive) -> Result<(), String> {
+        use crate::desktop_shortcut as ds;
+        let env = |k: &str| std::env::var(k).ok();
+        if !ds::is_cosmic(&env) {
+            return Err("desktop shortcut: only set up on COSMIC".into());
+        }
+        let path = ds::cosmic_custom_path(&env).ok_or("desktop shortcut: no config folder")?;
+        let exe = ds::stop_command_exe(&env).ok_or("desktop shortcut: own path unknown")?;
+        let added = ds::ensure_cosmic_stop(&path, &exe).map_err(|e| format!("desktop shortcut: {e}"))?;
+        eprintln!(
+            "stop shortcut: {} (COSMIC custom shortcut{})",
+            ds::LABEL,
+            if added { ", added now" } else { "" }
+        );
+        let (fwd_tx, fwd_rx) = std::sync::mpsc::channel();
+        if let Ok(server) = crate::ipc::serve(fwd_tx) {
+            let stop_tx = tx.clone();
+            std::thread::Builder::new()
+                .name("freefall-stopkey".into())
+                .spawn(move || {
+                    for cmd in fwd_rx {
+                        if cmd == crate::ipc::IpcCommand::Stop && stop_tx.send(Signal::Stop).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| format!("desktop shortcut: {e}"))?;
+            keep.push(Box::new(server));
+        }
+        keep.push(Box::new(tx));
+        Ok(())
+    }
+
     pub fn build(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
@@ -332,13 +398,21 @@ mod linux {
         };
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
         // neither connects to the accessibility bus nor turns it on.
+        // Wayland Private mode without Drive captures the app's own window
+        // (wl_window): positions relative to that window land on the frame.
+        let window_coords = server == DisplayServer::Wayland && mode != Mode::Drive;
         let mut atspi = match private {
             Some(_) => Some(
                 atspi_dbus::DbusSource::connect()
+                    .map(|s| if window_coords { s.window_coordinates() } else { s })
                     .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
             ),
+            // Full screen: the active app's elements, when the bus is there.
+            None if full_screen_ax_wanted(&|k| std::env::var(k).ok()) => atspi_dbus::DbusSource::connect().ok(),
             None => None,
         };
+        let ax_full_screen = private.is_none() && atspi.is_some();
+        let no_positions = ax_full_screen && server == DisplayServer::Wayland;
         match server {
             DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
             DisplayServer::X11 => {
@@ -362,13 +436,14 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, no_positions),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     keep_alive,
+                    ax_full_screen,
                 })
             }
             DisplayServer::Wayland => {
@@ -376,6 +451,39 @@ mod linux {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
                     _ => None,
                 };
+                // Private mode without Drive: capture the app's own window
+                // through the compositor when it offers that (COSMIC). No
+                // portal dialog, and the window may stay behind others, so
+                // Background mode works while the user uses another app.
+                if let (Some(t), false) = (target, mode == Mode::Drive)
+                    && let Some(capture) = window_capture(t)
+                {
+                    let monitor = monitor_or_fallback(
+                        mode,
+                        keep_guard(portal_dbus::start_shortcut_monitor(tx.clone()), &mut keep_alive),
+                        || evdev(tx.clone()),
+                    )
+                    .or_else(|first| {
+                        if mode.posts_nothing() {
+                            return Err(first);
+                        }
+                        desktop_stop(tx, &mut keep_alive).map_err(|second| format!("{first}; {second}"))
+                    })
+                    .ok()
+                    .map(|_| monitor);
+                    return Ok(Real {
+                        backends: Backends {
+                            capture: Box::new(capture),
+                            ax: ax_backend(atspi, false),
+                            input: Box::new(input::ElementsOnly),
+                            probe: Box::new(ProcProbe),
+                        },
+                        target: Some(t),
+                        monitor,
+                        keep_alive,
+                        ax_full_screen,
+                    });
+                }
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
@@ -390,25 +498,39 @@ mod linux {
                 // stop shortcut and no readable /dev/input means no monitor:
                 // acting modes are refused.
                 let primary = keep_guard(portal_dbus::start_shortcut_monitor(tx.clone()), &mut keep_alive);
-                let monitor = monitor_or_fallback(mode, primary, || evdev(tx)).ok().map(|_| monitor);
+                let desktop_tx = tx.clone();
+                let monitor = monitor_or_fallback(mode, primary, || evdev(tx))
+                    .or_else(|first| {
+                        if mode.posts_nothing() {
+                            return Err(first);
+                        }
+                        desktop_stop(desktop_tx, &mut keep_alive).map_err(|second| format!("{first}; {second}"))
+                    })
+                    .ok()
+                    .map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, no_positions),
                         input,
                         probe: Box::new(ProcProbe),
                     },
                     target,
                     monitor,
                     keep_alive,
+                    ax_full_screen,
                 })
             }
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
+    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, no_positions: bool) -> Box<dyn Accessibility> {
         match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
+            Some(src) => {
+                let mut ax = ax::AtspiAx::new(src, Box::new(ProcProbe));
+                ax.no_positions = no_positions;
+                Box::new(ax)
+            }
             None => Box::new(NoAccessibility),
         }
     }

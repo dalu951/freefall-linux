@@ -509,3 +509,25 @@ def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
     assert risk == ["Proposed action: press #3"]
     assert "press #3" not in ran  # the floor asked and the test refused
+
+
+# ------------------------------------------------- calculator keypad (Linux)
+@pytest.mark.parametrize("title", ["7", "+", "=", "÷", "−", ","])
+def test_a_keypad_key_skips_the_decider(title):
+    v, d = asyncio.run(assess("press #1", el(1, "button", title, label="Addieren [+]")))
+    assert v.action == "allow" and v.fast and risk_calls(d) == 0
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        el(1, "button", "Pay"),
+        el(1, "button", "12"),  # two digits: not one key
+        el(1, "button", "1", label="Alles löschen"),  # a risky label still asks the floor
+        el(1, "button", "1", dialog="Delete 1 item? This cannot be undone."),
+        el(1, "link", "7"),
+    ],
+)
+def test_other_buttons_still_take_the_normal_path(element):
+    v, d = asyncio.run(assess("press #1", element))
+    assert not v.fast

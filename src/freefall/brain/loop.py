@@ -116,6 +116,12 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Text first: when the client sends the app's element table, planner
+    # turns and step_done questions go without the screenshot (the table is
+    # the screen; a picture costs the vision encoder seconds per turn). The
+    # model can still ask for one with `inspect`. Background mode on Linux,
+    # where every action goes through those elements anyway.
+    text_first: bool = False
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -233,8 +239,12 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
+        training=None,
     ):
         self.provider = provider
+        # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
+        self.training = training
+        self._train_turn = None
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -415,7 +425,7 @@ class Brain:
             else:
                 self._refused_turn = True
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) in ("macos", "linux")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -783,6 +793,7 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
+            timing.extra["reason"] = verdict.reason[:200]  # runs JSONL: why it was refused
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
@@ -1056,6 +1067,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            stable_first=self.cfg.text_first,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1063,7 +1075,14 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        text_only = self.text_only(table)
+        if text_only:
+            context += (
+                f"\nNo screenshot this turn: the listed elements are the app's screen. Should you need to see "
+                f"it, write inspect 0 0 {frame.width} {frame.height} and finish the turn."
+            )
+            logged += "\n(text only)"
+        images = ([] if text_only else list(frames)) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1077,6 +1096,10 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
+        if self.training is not None:
+            # `logged`: without the user's private memory and per-app notes.
+            shots = [(img.jpeg, getattr(img, "mime", "image/jpeg")) for img in images if getattr(img, "jpeg", None)]
+            self._train_turn = (turn, prompt, logged, shots)
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1117,7 +1140,15 @@ class Brain:
         assessments = []
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
-        replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
+        # Background mode: the user works elsewhere and the frames show only
+        # the target app, so a change there is the agent's own doing (a
+        # keypad press updating the display). Live, the check stopped every
+        # turn after its first press of "12+7=".
+        replan = (
+            self.cfg.replan_check
+            if self.cfg.replan_check is not None
+            else not (self.cfg.dry_run or self.cfg.background)
+        )
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
@@ -1213,6 +1244,13 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
+        if self.training is not None and self._train_turn is not None:
+            t_turn, t_system, t_user, t_images = self._train_turn
+            self._train_turn = None
+            try:
+                self.training.turn(t_turn, t_system, t_user, t_images, "".join(text_parts))
+            except OSError as exc:
+                self.print(f"training example not written: {exc}")
         if n_cmds == 0:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
@@ -1344,6 +1382,10 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def text_only(self, table) -> bool:
+        """Leave the screenshot out (see BrainConfig.text_first)."""
+        return bool(self.cfg.text_first and table and len(table) >= 3 and not self.extra_images)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
@@ -1353,9 +1395,13 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + await self._app_state(frame),
-            images=[frame],
+            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete. "
+            "Answer yes only if the screen shows the result of every part of the task, not just "
+            "the first step (an opened app is not a finished calculation, search or message). "
+            "Old content that was there before these actions does not count."
+            + f"\nActions so far: {'; '.join(self.confirmed[-8:]) or 'none'}"
+            + (state := await self._app_state(frame)),
+            images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
             return None
@@ -1374,8 +1420,8 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
-            images=[frame],
+            text=f"Task: {self.task}\nExpected effect: {summary}" + (state := await self._app_state(frame)),
+            images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
             return None
@@ -1401,6 +1447,8 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        if self.training is not None:
+            self.training.start(task)
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -1440,6 +1488,11 @@ class Brain:
             if (
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
+                # A turn that only opened an app: the screen now shows that app,
+                # which a judge easily reads as "done" for "open X and do Y"
+                # (live: p=0.95 with old results on a calculator). The planner
+                # looks first; its own `done` is verified as usual.
+                and not (self._turn_verbs and self._turn_verbs <= {"open", "wait", "say", "note"})
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
@@ -1552,6 +1605,11 @@ class Brain:
             commands=result.commands,
             error=result.error,
         )
+        if self.training is not None:
+            try:
+                self.training.finish(result.status, result.summary, turn, result.verified_p, self.confirmed)
+            except OSError as exc:
+                self.print(f"training record not written: {exc}")
         return result
 
 

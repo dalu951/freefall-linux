@@ -428,6 +428,7 @@ impl Worker {
         } else {
             let real = crate::real_backends_with(self.cfg.mode, self.cfg.private.as_deref(), &self.cfg.ptt_chord)?;
             let monitor = crate::require_monitor(self.cfg.mode, real.monitor)?;
+            cc.ax_full_screen = real.ax_full_screen;
             (real.backends, real.target, monitor, real.keep_alive)
         };
         if let Some(name) = &self.cfg.private {

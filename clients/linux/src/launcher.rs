@@ -244,6 +244,9 @@ pub struct DesktopEntry {
     pub name: String,
     /// `Name` in every locale given, `Name` first.
     pub names: Vec<String>,
+    /// `GenericName` and `Keywords` in every locale ("Rechner" for the
+    /// GNOME Calculator in German): matched only when no name matches.
+    pub keywords: Vec<String>,
     pub exec: Option<String>,
     pub wm_class: Option<String>,
     pub kind: Option<String>,
@@ -283,6 +286,11 @@ pub fn parse_desktop_entry(id: &str, text: &str) -> DesktopEntry {
                 e.names.insert(0, v);
             }
             _ if k.starts_with("Name[") => e.names.push(v),
+            _ if k == "GenericName" || k.starts_with("GenericName[") => e.keywords.push(v),
+            _ if k == "Keywords" || k.starts_with("Keywords[") => {
+                e.keywords
+                    .extend(v.split(';').map(str::trim).filter(|w| !w.is_empty()).map(String::from));
+            }
             "Exec" => e.exec = Some(v),
             "StartupWMClass" => e.wm_class = Some(v),
             "Type" => e.kind = Some(v),
@@ -441,9 +449,20 @@ fn find_app(low: &str, app_dirs: &[PathBuf]) -> Result<Launch, String> {
         &|e| e.wm_class.as_deref().is_some_and(|w| w.to_lowercase() == low),
         &|e| program(e).as_deref() == Some(low),
     ];
+    let by_keyword = || {
+        // A keyword or generic name counts only when one app has it.
+        let mut hits = entries
+            .iter()
+            .filter(|e| e.keywords.iter().any(|k| k.to_lowercase() == low));
+        match (hits.next(), hits.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    };
     let hit = tiers
         .iter()
         .find_map(|matches| entries.iter().find(|e| matches(e)))
+        .or_else(by_keyword)
         .ok_or_else(|| format!("open: no app or folder named {low}"))?;
     if hit.terminal {
         return Err(format!(
@@ -685,6 +704,36 @@ mod tests {
         assert_eq!(e.wm_class.as_deref(), Some("XEdit"));
         assert_eq!(e.kind.as_deref(), Some("Application"));
         assert!(!e.hidden && !e.no_display && !e.terminal);
+    }
+
+    #[test]
+    fn a_unique_keyword_finds_the_app() {
+        let f = Fixture::new();
+        f.mkdir("home");
+        let sys = "usr/share/applications";
+        f.write(
+            &format!("{sys}/org.gnome.Calculator.desktop"),
+            &app(
+                "Calculator",
+                "/usr/bin/flatpak run --command=gnome-calculator org.gnome.Calculator",
+                "Name[de]=Taschenrechner\nKeywords[de]=Taschenrechner;Rechner;Arithmetisch;\n",
+            ),
+        );
+        f.write(
+            &format!("{sys}/a.desktop"),
+            &app("Alpha", "alpha", "Keywords=shared;\n"),
+        );
+        f.write(
+            &format!("{sys}/b.desktop"),
+            &app("Beta", "beta", "GenericName=shared\n"),
+        );
+        let dirs = f.dirs();
+        assert_eq!(argv_of(resolve("Taschenrechner", &dirs))[0], "/usr/bin/flatpak");
+        assert_eq!(argv_of(resolve("rechner", &dirs))[0], "/usr/bin/flatpak");
+        assert!(
+            resolve("shared", &dirs).is_err(),
+            "a keyword two apps share opens neither"
+        );
     }
 
     #[test]

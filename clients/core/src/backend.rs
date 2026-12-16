@@ -54,6 +54,11 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// Full screen: the app whose window is active, so its elements can be
+    /// pressed by name. None (the default): full screen reads no tree.
+    fn active_target(&mut self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 pub trait Input {

@@ -21,6 +21,14 @@ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::settle::{self, Outcome, Timing};
 use crate::transport::{Incoming, Transport};
 
+/// After a command's result: how long to listen for the plan's next line
+/// before settling and capturing.
+const NEXT_COMMANDS_WAIT: Duration = Duration::from_millis(300);
+
+/// How long `open` waits for the opened app's window to become active
+/// (full screen with element tables only).
+const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.1".
@@ -36,6 +44,10 @@ pub struct ClientConfig {
     pub live: bool,
     /// Declare `voice.out` and queue the agent's voice for playback. Off by default.
     pub voice_out: bool,
+    /// Full screen: send the element table of the app whose window is active
+    /// (`Accessibility::active_target`), so the brain presses by name and
+    /// knows the focused field. Off by default: full screen reads no tree.
+    pub ax_full_screen: bool,
 }
 
 impl ClientConfig {
@@ -49,6 +61,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             live: false,
             voice_out: false,
+            ax_full_screen: false,
         }
     }
 }
@@ -56,6 +69,11 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Frame mappings kept, as runs of consecutive frames with the same mapping
+/// (`first_seq`, `last_seq`, mapping). A command names the frame the model
+/// saw; with a slow model many frames go out meanwhile, and a per-frame
+/// window of 16 lost that frame (`no_frame_mapping`) although its mapping
+/// was still the current one.
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 /// Agent voice frames kept for playback; the oldest go first, so a stalled
@@ -72,13 +90,15 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
-    frames: VecDeque<(u32, Mapping)>,
+    frames: VecDeque<(u32, u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
+    tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
     in_flight: Vec<String>,
+    /// Messages read early (see `next_commands_waiting`), handled first.
+    stash: VecDeque<Incoming>,
     stopped: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -132,6 +152,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            stash: VecDeque::new(),
         }
     }
 
@@ -153,6 +174,16 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    /// Whose elements the table shows: the bound target, or in full screen
+    /// with `ax_full_screen` the app whose window is active.
+    fn table_target(&mut self) -> Option<TargetBinding> {
+        match self.binding() {
+            Some(t) => Some(t),
+            None if self.cfg.ax_full_screen => self.b.ax.active_target(),
+            None => None,
+        }
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -164,8 +195,8 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
-        if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        if target_app.is_some() || self.cfg.ax_full_screen {
+            capabilities.push(CAPABILITIES[1].to_string()); // element tables: a bound target, or the active app
         }
         if self.cfg.live {
             capabilities.push(CAP_LIVE.to_string());
@@ -257,17 +288,18 @@ impl<T: Transport> Client<T> {
             windows: plan.windows,
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
-            seq,
-            Mapping {
-                region: plan.region,
-                frame: size,
-            },
-        ));
+        let mapping = Mapping {
+            region: plan.region,
+            frame: size,
+        };
+        match self.frames.back_mut() {
+            Some((_, last, m)) if *m == mapping && *last + 1 == seq => *last = seq,
+            _ => self.frames.push_back((seq, seq, mapping)),
+        }
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
-        if let Some(target) = self.binding() {
+        if let Some(target) = self.table_target() {
             self.send_table(target, seq, plan.region, size)?;
         }
         Ok(true)
@@ -277,7 +309,8 @@ impl<T: Transport> Client<T> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+            && let Some((table, t, _)) = self.tables.back()
+            && *t == target
         {
             let table = table.clone();
             return self.send(
@@ -294,7 +327,7 @@ impl<T: Transport> Client<T> {
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        self.tables.push_back((table.clone(), target, elements.clone()));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
@@ -316,7 +349,11 @@ impl<T: Transport> Client<T> {
     /// time ran out is denied first.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.expire_confirm()?;
-        let text = match self.t.recv(timeout)? {
+        let next = match self.stash.pop_front() {
+            Some(m) => Some(m),
+            None => self.t.recv(timeout)?,
+        };
+        let text = match next {
             None => return Ok(None),
             Some(Incoming::Binary(b)) => {
                 self.on_binary(&b);
@@ -363,9 +400,21 @@ impl<T: Transport> Client<T> {
                 }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
-                let acted = !self.cfg.mode.posts_nothing() && results.iter().any(|r| r.ok);
+                // `done`, `say` and the like change nothing on screen: no
+                // settle (it waited the full first-change timeout for them).
+                let changes = |id: &str| {
+                    c.cmds.iter().find(|w| w.cmd_id == id).is_some_and(|w| {
+                        !matches!(crate::lines::parse(&w.line), Ok(crate::lines::Line::NoInput { .. }))
+                    })
+                };
+                let acted = !self.cfg.mode.posts_nothing() && results.iter().any(|r| r.ok && changes(&r.cmd_id));
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
-                if acted {
+                // The brain sends the next line of a plan as soon as this
+                // result arrives. When it is already here, run it first: the
+                // frame after the last line shows them all (a keypad entry
+                // took a settled capture and a table read per key).
+                let waiting = acted && self.next_commands_waiting()?;
+                if acted && !waiting {
                     self.capture_after_action(serial_before)?;
                 }
             }
@@ -393,7 +442,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.table_target(), self.frames.back().map(|(_, _, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -479,8 +528,8 @@ impl<T: Transport> Client<T> {
         let mapping = self
             .frames
             .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
+            .find(|(first, last, _)| (*first..=*last).contains(&seq))
+            .map(|(_, _, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
@@ -575,6 +624,40 @@ impl<T: Transport> Client<T> {
         Ok(outcome)
     }
 
+    /// Whether the brain's next commands arrived within a short moment (a
+    /// label or other message may come first). Whatever was read is kept
+    /// for `pump`, in order.
+    fn next_commands_waiting(&mut self) -> Result<bool, String> {
+        let is_commands = |m: &Incoming| match m {
+            Incoming::Text(t) => matches!(BrainEvent::parse(t), Ok(BrainEvent::Commands(_))),
+            _ => false,
+        };
+        if self.stash.iter().any(is_commands) {
+            return Ok(true);
+        }
+        let end = Instant::now() + NEXT_COMMANDS_WAIT;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            match self.t.recv(left)? {
+                None => return Ok(false),
+                Some(m) => {
+                    let commands = is_commands(&m);
+                    let closed = matches!(m, Incoming::Closed);
+                    self.stash.push_back(m);
+                    if commands {
+                        return Ok(true);
+                    }
+                    if closed {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+    }
+
     /// The sequence number of the last frame sent (0: none yet).
     pub fn frame_seq(&self) -> u32 {
         self.seq
@@ -613,15 +696,32 @@ impl<T: Transport> Client<T> {
         let mode = self.cfg.mode;
         match self.launcher.as_mut() {
             Some(l) => {
+                // Full screen with element tables: the next table follows the
+                // active app, so wait (bounded) until the opened app takes
+                // over. Otherwise the brain's next turn sees the old app's
+                // elements, or none while the new window is still mapping.
+                let watch = self.cfg.ax_full_screen && self.cfg.mode != Mode::DryRun;
+                let before = if watch { self.b.ax.active_target() } else { None };
                 l.open(name, mode)?;
-                Ok(json!({ "via": "workspace" }))
+                let mut switched = false;
+                if watch {
+                    let end = Instant::now() + OPEN_ACTIVATE_WAIT;
+                    while Instant::now() < end && !self.stopped {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let now = self.b.ax.active_target();
+                        if now.is_some() && now != before {
+                            switched = true;
+                            break;
+                        }
+                    }
+                }
+                Ok(json!({ "via": "workspace", "activated": switched }))
             }
             None => Err("bad_command: this client cannot open apps or folders yet".into()),
         }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -630,10 +730,23 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        if self.binding().is_none() && !self.cfg.ax_full_screen {
+            return Err("no_target_app".into());
+        }
+        let (target, table) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .map(|(_, t, els)| (*t, els.clone()))
+            .ok_or("stale_target")?;
+        // The table's app must still be the bound target (private) or the
+        // active one (full screen): a window switch makes the table stale.
+        if self.binding().is_none() && self.b.ax.active_target() != Some(target) {
+            return Err("stale_target".into());
+        }
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let m = self.frames.back().map(|(_, _, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {

@@ -114,6 +114,31 @@ fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
 }
 
 #[test]
+fn a_command_on_an_old_frame_still_maps_while_the_mapping_is_unchanged() {
+    // A slow model: 40 frames go out before its command for frame 2 arrives.
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    for _ in 0..40 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 2, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "click 640 360", "frame_seq": 41, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("dry-run"), "{r:?}");
+    assert_eq!(
+        r[1]["error"],
+        json!("no_frame_mapping"),
+        "a frame never sent has no mapping"
+    );
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
@@ -174,7 +199,7 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([
         button("Search", [600, 300, 80, 30], true),
-        button("Later", [100, 100, 80, 30], false),
+        button("Later", [100, 400, 80, 30], false),
     ]);
     assert!(c.capture_once().unwrap());
     brain.expect("media");

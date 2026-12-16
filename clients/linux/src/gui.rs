@@ -151,9 +151,21 @@ pub fn run(args: &[String]) -> i32 {
     let worker: WorkerSlot = Rc::new(RefCell::new(None));
     let started = Rc::new(Cell::new(false));
     let smoke_ok = Rc::new(Cell::new(false));
+    // The one strong reference to the running App. Every signal handler,
+    // the poll loop, the tick and the tray hold weak ones, so without this
+    // the App (and with it the tray and the worker link) was dropped as soon
+    // as `activate` returned: no tray icon, a window stuck on "not connected".
+    let running: Rc<RefCell<Option<Rc<App>>>> = Rc::new(RefCell::new(None));
+    {
+        let running = running.clone();
+        gtk_app.connect_shutdown(move |_| {
+            running.borrow_mut().take();
+        });
+    }
     {
         let worker = worker.clone();
         let smoke_ok = smoke_ok.clone();
+        let running = running.clone();
         gtk_app.connect_activate(move |a| {
             if started.replace(true) {
                 // A second launch: show the running window.
@@ -171,9 +183,11 @@ pub fn run(args: &[String]) -> i32 {
                 let a = a.clone();
                 glib::idle_add_local_once(move || a.quit());
             }
+            *running.borrow_mut() = Some(app);
         });
     }
     let code = gtk_app.run_with_args::<&str>(&[]);
+    running.borrow_mut().take();
     if let Some((tx, handle)) = worker.borrow_mut().take() {
         let _ = tx.send(ToWorker::Shutdown);
         let _ = handle.join();

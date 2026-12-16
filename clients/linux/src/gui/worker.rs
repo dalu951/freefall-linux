@@ -22,7 +22,7 @@ use freefall_client_core::safety::{ConfirmPolicy, Decision};
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 
-use crate::brain_proc::BrainProcess;
+use crate::brain_proc::{self, BrainOptions, BrainProcess, SecretEnv};
 use crate::ui_state::UiEvent;
 
 /// What a session is started with; a change ends the running session.
@@ -40,11 +40,18 @@ pub struct SessionConfig {
     pub demo: bool,
     /// Play the agent's voice (opt-in).
     pub speak: bool,
+    /// Model choices for a brain this app starts.
+    pub brain: BrainOptions,
+    /// The custom endpoint's key variable, handed on as the brain's
+    /// `openai-compatible` key.
+    pub custom_key_env: Option<String>,
+    /// Push-to-talk keys on X11.
+    pub ptt_chord: String,
 }
 
 #[derive(Debug)]
 pub enum ToWorker {
-    Configure(SessionConfig),
+    Configure(Box<SessionConfig>),
     Connect,
     SendText(String),
     Confirm { id: String, approved: bool },
@@ -200,9 +207,22 @@ impl Worker {
     fn handle(&mut self, cmd: ToWorker) -> bool {
         match cmd {
             ToWorker::Configure(cfg) => {
+                let cfg = *cfg;
                 if cfg != self.cfg {
                     let was = self.session.is_some();
+                    let brain_changed = cfg.brain != self.cfg.brain || cfg.custom_key_env != self.cfg.custom_key_env;
                     self.cfg = cfg;
+                    if brain_changed && self.brain.is_some() {
+                        // New models: our brain restarts with them (the session too).
+                        self.end_session();
+                        let (secrets, options) = (self.secrets(), self.cfg.brain.clone());
+                        if let Some(b) = self.brain.as_mut() {
+                            match b.restart(Some(secrets), Some(options)) {
+                                Ok(()) => self.note("Brain restarted with the new models."),
+                                Err(e) => self.ui(UiEvent::BrainLost(e)),
+                            }
+                        }
+                    }
                     if was {
                         self.end_session();
                         self.note("Settings changed: starting a new session.");
@@ -287,9 +307,9 @@ impl Worker {
             }
             ToWorker::RestartBrain => {
                 self.end_session();
-                let secrets = self.secrets();
+                let (secrets, options) = (self.secrets(), self.cfg.brain.clone());
                 match self.brain.as_mut() {
-                    Some(b) => match b.restart(Some(secrets)) {
+                    Some(b) => match b.restart(Some(secrets), Some(options)) {
                         Ok(()) => self.note("Brain restarted with the new settings."),
                         Err(e) => self.ui(UiEvent::BrainLost(e)),
                     },
@@ -328,9 +348,18 @@ impl Worker {
         }
     }
 
-    fn secrets(&self) -> Vec<(String, String)> {
+    /// Stored keys for a brain this app starts; the custom endpoint's key
+    /// also goes in as the brain's `openai-compatible` key.
+    fn secrets(&self) -> SecretEnv {
         match crate::secrets::brain_env(&self.cfg.key_envs) {
-            Ok(v) => v.into_iter().map(|(k, v)| (k, v.as_str().to_string())).collect(),
+            Ok(mut v) => {
+                if let Some(from) = &self.cfg.custom_key_env {
+                    if let Err(e) = brain_proc::alias_key(&mut v, from, brain_proc::COMPAT_KEY_ENV) {
+                        self.note(format!("Custom endpoint key: {e}"));
+                    }
+                }
+                v
+            }
             Err(e) => {
                 self.note(format!(
                     "Keyring not available ({e}); the brain starts without stored keys."
@@ -347,7 +376,7 @@ impl Worker {
         }
         if self.brain.is_none() {
             self.note("Starting the brain…");
-            let b = BrainProcess::start(self.secrets())?;
+            let b = BrainProcess::start(self.secrets(), self.cfg.brain.clone())?;
             self.brain = Some(b);
         }
         let b = self.brain.as_mut().ok_or("no brain")?;
@@ -397,7 +426,7 @@ impl Worker {
                 crate::KeepAlive::new(),
             )
         } else {
-            let real = crate::real_backends(self.cfg.mode, self.cfg.private.as_deref())?;
+            let real = crate::real_backends_with(self.cfg.mode, self.cfg.private.as_deref(), &self.cfg.ptt_chord)?;
             let monitor = crate::require_monitor(self.cfg.mode, real.monitor)?;
             (real.backends, real.target, monitor, real.keep_alive)
         };

@@ -210,7 +210,7 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
     p.append(&heading("Models"));
     p.append(&label(
         "vendor:model specs, e.g. openai:gpt-4.1-mini. Empty uses the brain's default. \
-         The brain picks up changes when it restarts.",
+         For the custom endpoint below use openai-compatible:<model>.",
     ));
     let provider = entry(s.provider.as_deref(), "planner (vendor:model)");
     let decider = entry(s.decider.as_deref(), "decider (vendor:model)");
@@ -267,7 +267,10 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
                     return;
                 }
             };
-            if let Err(e) = n.validate() {
+            if let Err(e) = n
+                .validate()
+                .and_then(|_| crate::brain_proc::BrainOptions::from_settings(&n).validate())
+            {
                 status.set_text(&e);
                 return;
             }
@@ -275,7 +278,9 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
             app.save_settings();
             app.reconfigure();
             app.render();
-            status.set_text("Saved. Restart the brain to use new models or keys.");
+            status.set_text(
+                "Saved. A brain this app started restarts with new models; use Restart brain after a key change.",
+            );
         });
     }
     {
@@ -460,6 +465,37 @@ fn safety_page(app: &App, drive: &gtk::Label) -> gtk::Box {
         });
     }
     p.append(&revoke);
+
+    p.append(&heading("Push-to-talk keys (X11)"));
+    p.append(&label(
+        "Hold these keys anywhere to talk, e.g. ctrl+space or super+shift+f9. On Wayland the desktop asks \
+         for the keys instead.",
+    ));
+    let chord = gtk::Entry::new();
+    chord.set_text(&app.settings.borrow().ptt_chord);
+    let chord_save = gtk::Button::with_label("Save keys");
+    let chord_status = label("");
+    {
+        let w = weak(app);
+        let chord = chord.clone();
+        let chord_status = chord_status.clone();
+        chord_save.connect_clicked(move |_| {
+            let Some(app) = w.upgrade() else { return };
+            let text = chord.text().trim().to_lowercase();
+            match crate::settings::check_ptt_chord(&text) {
+                Ok(()) => {
+                    app.settings.borrow_mut().ptt_chord = text;
+                    app.save_settings();
+                    app.reconfigure();
+                    chord_status.set_text("Saved; used from the next session.");
+                }
+                Err(e) => chord_status.set_text(&e),
+            }
+        });
+    }
+    p.append(&row("Keys", &chord));
+    p.append(&chord_save);
+    p.append(&chord_status);
 
     p.append(&heading("Desktop shortcuts"));
     p.append(&label(

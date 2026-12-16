@@ -43,6 +43,29 @@ pub struct Settings {
     pub brain_url: String,
     pub onboarding_done: bool,
     pub custom_endpoint: Option<CustomEndpoint>,
+    /// Push-to-talk keys on X11, like "ctrl+space" (see [`check_ptt_chord`]).
+    pub ptt_chord: String,
+}
+
+pub const DEFAULT_PTT_CHORD: &str = "ctrl+space";
+
+/// The X11 push-to-talk chord syntax (`x11::PttChord::parse`), checked on
+/// any OS: modifiers joined with '+', then one key that is no modifier.
+pub fn check_ptt_chord(chord: &str) -> Result<(), String> {
+    let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
+    let (key, mods) = parts.split_last().ok_or("empty push-to-talk chord")?;
+    if key.is_empty() || crate::keysyms::modifier_keysym(key).is_some() {
+        return Err(format!("push-to-talk chord needs a key that is no modifier: {chord}"));
+    }
+    crate::keysyms::keysym(key)?;
+    for m in mods {
+        let known =
+            matches!(m.to_ascii_lowercase().as_str(), "logo" | "meta") || crate::keysyms::modifier_keysym(m).is_some();
+        if !known {
+            return Err(format!("not a modifier: {m}"));
+        }
+    }
+    Ok(())
 }
 
 impl Default for Settings {
@@ -60,6 +83,7 @@ impl Default for Settings {
             brain_url: DEFAULT_BRAIN_URL.into(),
             onboarding_done: false,
             custom_endpoint: None,
+            ptt_chord: DEFAULT_PTT_CHORD.into(),
         }
     }
 }
@@ -100,6 +124,9 @@ impl Settings {
             brain_url: opt("brain_url").unwrap_or(d.brain_url),
             onboarding_done: b("onboarding_done", d.onboarding_done),
             custom_endpoint,
+            ptt_chord: opt("ptt_chord")
+                .filter(|c| check_ptt_chord(c).is_ok())
+                .unwrap_or(d.ptt_chord),
         }
     }
 
@@ -125,6 +152,7 @@ impl Settings {
         put("auto_start_brain", json!(self.auto_start_brain));
         put("brain_url", json!(self.brain_url));
         put("onboarding_done", json!(self.onboarding_done));
+        put("ptt_chord", json!(self.ptt_chord));
         if let Some(c) = &self.custom_endpoint {
             put("custom_endpoint", json!({"base_url": c.base_url, "key_env": c.key_env}));
         }
@@ -134,6 +162,7 @@ impl Settings {
     /// Refuses anything that looks like a secret, and a malformed key_env.
     pub fn validate(&self) -> Result<(), String> {
         refuse_secrets(&self.to_json(), "")?;
+        check_ptt_chord(&self.ptt_chord)?;
         if let Some(c) = self.custom_endpoint.as_ref().filter(|c| !is_env_name(&c.key_env)) {
             return Err(format!(
                 "custom_endpoint.key_env must be the name of an environment variable (like MY_PROVIDER_API_KEY), \
@@ -418,6 +447,26 @@ mod tests {
         assert!(!s.onboarding_done);
         assert_eq!(s.brain_url, DEFAULT_BRAIN_URL);
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn ptt_chord_is_checked_and_defaulted() {
+        for ok in ["ctrl+space", "super+shift+f9", "logo+F10", "alt + a"] {
+            assert!(check_ptt_chord(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "ctrl", "ctrl+", "hyper+space", "ctrl+nosuchkey"] {
+            assert!(check_ptt_chord(bad).is_err(), "{bad}");
+        }
+        let s = Settings::from_json(&json!({"ptt_chord": "ctrl"}));
+        assert_eq!(s.ptt_chord, DEFAULT_PTT_CHORD, "a bad chord falls back");
+        let s = Settings::from_json(&json!({"ptt_chord": "super+f9"}));
+        assert_eq!(s.ptt_chord, "super+f9");
+        assert_eq!(Settings::from_json(&s.to_json()), s);
+        let bad = Settings {
+            ptt_chord: "ctrl".into(),
+            ..Settings::default()
+        };
+        assert!(bad.validate().is_err());
     }
 
     #[test]

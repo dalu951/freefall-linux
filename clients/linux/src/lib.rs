@@ -272,15 +272,25 @@ fn send_quick(cmd: ipc::IpcCommand) -> i32 {
     2
 }
 
-/// The Linux backends for this session.
+/// The Linux backends for this session, with the push-to-talk chord from
+/// the saved settings (the default when there are none).
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    let env = |k: &str| std::env::var(k).ok();
+    let chord = settings::settings_path(&env)
+        .map(|p| settings::load(&p).0.ptt_chord)
+        .unwrap_or_else(|| settings::DEFAULT_PTT_CHORD.into());
+    real_backends_with(mode, private, &chord)
+}
+
+/// [`real_backends`] with an explicit push-to-talk chord ("ctrl+space").
+pub fn real_backends_with(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, ptt_chord)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, ptt_chord);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -311,7 +321,7 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -347,7 +357,7 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                let primary = x11::start_monitor_with(tx.clone(), &x11::PttChord::default());
+                let primary = x11::start_monitor_with(tx.clone(), &x11::PttChord::parse(ptt_chord).unwrap_or_default());
                 let monitor = monitor_or_fallback(mode, primary, || evdev(tx)).ok().map(|_| monitor);
                 Ok(Real {
                     backends: Backends {

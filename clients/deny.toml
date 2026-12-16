@@ -33,6 +33,12 @@ allow = [
   "IJG",
 ]
 # r-efi is offered as MIT OR Apache-2.0 OR LGPL-2.1-or-later; we take MIT or Apache-2.0.
+# target-lexicon (Apache-2.0 WITH LLVM-exception) is a build-time dependency of
+# system-deps, which the GTK bindings use to find libgtk-4 (feature `gui`). The
+# LLVM exception only adds permissions to Apache-2.0. Allowed for that crate only.
+exceptions = [
+  { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [bans]
 multiple-versions = "allow"

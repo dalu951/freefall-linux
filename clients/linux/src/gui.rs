@@ -218,6 +218,9 @@ fn start(gtk_app: &gtk::Application, g: &GuiArgs, worker_slot: &WorkerSlot) -> R
         key_envs: key_envs(&settings),
         demo: g.demo,
         speak: settings.speak_replies,
+        brain: crate::brain_proc::BrainOptions::from_settings(&settings),
+        custom_key_env: custom_key_env(&settings),
+        ptt_chord: settings.ptt_chord.clone(),
     };
     let handle = worker::spawn(cfg, worker_rx, from_worker_tx);
     *worker_slot.borrow_mut() = Some((to_worker.clone(), handle));
@@ -320,6 +323,13 @@ fn smoke(app: &Rc<App>) -> Result<(), String> {
     app.show_onboarding();
     app.feed("smoke");
     Ok(())
+}
+
+fn custom_key_env(s: &Settings) -> Option<String> {
+    s.custom_endpoint
+        .as_ref()
+        .map(|c| c.key_env.clone())
+        .filter(|k| crate::secrets::valid_env_name(k))
 }
 
 fn key_envs(s: &Settings) -> Vec<String> {
@@ -823,12 +833,15 @@ impl App {
             key_envs: key_envs(&s),
             demo: self.demo,
             speak: s.speak_replies,
+            brain: crate::brain_proc::BrainOptions::from_settings(&s),
+            custom_key_env: custom_key_env(&s),
+            ptt_chord: s.ptt_chord.clone(),
         })
     }
 
     fn reconfigure(&self) {
         if let Some(cfg) = self.session_config() {
-            self.send(ToWorker::Configure(cfg));
+            self.send(ToWorker::Configure(Box::new(cfg)));
         }
     }
 

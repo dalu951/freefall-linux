@@ -20,7 +20,129 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::settings::{create_private_dir, set_private, xdg_dir};
+use crate::secrets::{APP_KEYS_ENV, SecretValue};
+use crate::settings::{Settings, create_private_dir, set_private, xdg_dir};
+
+/// Keyring values for the brain's environment: (variable, value), redacted
+/// in `Debug` and wiped when dropped.
+pub type SecretEnv = Vec<(String, SecretValue)>;
+
+/// Where the brain reads an OpenAI-compatible base URL (config.py
+/// `base_url_unchecked`: `FREEFALL_<VENDOR>_BASE_URL`).
+pub const COMPAT_BASE_URL_ENV: &str = "FREEFALL_OPENAI_COMPATIBLE_BASE_URL";
+/// The brain's key variable for the `openai-compatible` vendor.
+pub const COMPAT_KEY_ENV: &str = "OPENAI_COMPATIBLE_API_KEY";
+
+const MAX_ARG: usize = 200;
+const MAX_URL: usize = 2048;
+
+/// The saved model choices for `freefall serve`: specs go on the command
+/// line (they are names, never keys), the custom base URL in the env.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrainOptions {
+    pub provider: Option<String>,
+    pub decider: Option<String>,
+    pub stt: Option<String>,
+    pub stt_language: Option<String>,
+    pub compat_base_url: Option<String>,
+}
+
+impl BrainOptions {
+    pub fn from_settings(s: &Settings) -> BrainOptions {
+        BrainOptions {
+            provider: s.provider.clone(),
+            decider: s.decider.clone(),
+            stt: s.stt.clone(),
+            stt_language: s.stt_language.clone(),
+            compat_base_url: s.custom_endpoint.as_ref().map(|c| c.base_url.clone()),
+        }
+    }
+
+    /// `--provider X --decider Y ...` for the set ones, each value checked:
+    /// it becomes one argv entry, so no flag, no whitespace, nothing key-like.
+    pub fn serve_args(&self) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for (flag, v) in [
+            ("--provider", &self.provider),
+            ("--decider", &self.decider),
+            ("--stt", &self.stt),
+            ("--stt-language", &self.stt_language),
+        ] {
+            if let Some(v) = v {
+                check_arg(flag, v)?;
+                out.push(flag.to_string());
+                out.push(v.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Non-secret environment for the brain (the custom base URL).
+    pub fn env(&self) -> Result<Vec<(String, String)>, String> {
+        match &self.compat_base_url {
+            None => Ok(Vec::new()),
+            Some(u) => {
+                check_url(u)?;
+                Ok(vec![(COMPAT_BASE_URL_ENV.to_string(), u.clone())])
+            }
+        }
+    }
+
+    /// Both checks, for the settings window before it saves.
+    pub fn validate(&self) -> Result<(), String> {
+        self.serve_args()?;
+        self.env().map(|_| ())
+    }
+}
+
+fn plain(v: &str) -> bool {
+    !v.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn check_arg(flag: &str, v: &str) -> Result<(), String> {
+    if v.is_empty() || v.len() > MAX_ARG || !plain(v) || v.starts_with('-') {
+        return Err(format!(
+            "{flag} must be 1 to {MAX_ARG} characters without spaces and must not start with '-'"
+        ));
+    }
+    if crate::settings::looks_like_secret(v) {
+        return Err(format!("{flag} looks like a key; keys belong in the keyring"));
+    }
+    Ok(())
+}
+
+fn check_url(u: &str) -> Result<(), String> {
+    let scheme = u.starts_with("https://") || u.starts_with("http://");
+    if !scheme || u.len() > MAX_URL || !plain(u) {
+        return Err(format!(
+            "the custom endpoint must be an http(s):// URL of at most {MAX_URL} characters without spaces"
+        ));
+    }
+    Ok(())
+}
+
+/// Also hand the key stored under `from` to the brain as `to` (the custom
+/// endpoint's own variable name becomes `OPENAI_COMPATIBLE_API_KEY`), and
+/// name `to` in `FREEFALL_APP_KEYS`. Nothing when `from` has no value or
+/// `to` is already set.
+pub fn alias_key(env: &mut SecretEnv, from: &str, to: &str) -> Result<(), String> {
+    if from == to || env.iter().any(|(k, _)| k == to) {
+        return Ok(());
+    }
+    let Some(value) = env.iter().find(|(k, _)| k == from).map(|(_, v)| v.as_bytes().to_vec()) else {
+        return Ok(());
+    };
+    env.push((to.to_string(), SecretValue::new(value)?));
+    if let Some((_, names)) = env.iter_mut().find(|(k, _)| k == APP_KEYS_ENV) {
+        let joined = if names.is_empty() {
+            to.to_string()
+        } else {
+            format!("{},{to}", names.as_str())
+        };
+        *names = SecretValue::from_string(joined);
+    }
+    Ok(())
+}
 
 pub const BRAIN_PORT: u16 = 8765;
 const POLL: Duration = Duration::from_millis(100);
@@ -50,10 +172,14 @@ impl BrainLauncher {
         cmd
     }
 
-    /// The program and arguments for `freefall serve` on loopback.
-    pub fn serve_command(&self, port: u16) -> Command {
+    /// The program and arguments for `freefall serve` on loopback, with the
+    /// saved model choices (checked; see [`BrainOptions::serve_args`]).
+    pub fn serve_command(&self, port: u16, options: &BrainOptions) -> Result<Command, String> {
         let port = port.to_string();
-        self.command(&["serve", "--host", "127.0.0.1", "--port", &port])
+        let extra = options.serve_args()?;
+        let mut args = vec!["serve", "--host", "127.0.0.1", "--port", &port];
+        args.extend(extra.iter().map(String::as_str));
+        Ok(self.command(&args))
     }
 
     /// `freefall speech-model <args>` (install|status|remove [model]): the
@@ -215,7 +341,8 @@ pub struct BrainProcess {
     launcher: Option<BrainLauncher>,
     log: Option<PathBuf>,
     port: u16,
-    secrets: Vec<(String, String)>,
+    secrets: SecretEnv,
+    options: BrainOptions,
     child: Option<ManagedChild>,
 }
 
@@ -228,6 +355,7 @@ impl std::fmt::Debug for BrainProcess {
             .field("log", &self.log)
             .field("port", &self.port)
             .field("secret_env", &names)
+            .field("options", &self.options)
             .field("pid", &self.pid())
             .finish()
     }
@@ -237,24 +365,26 @@ impl BrainProcess {
     /// Locate the brain from this process's environment and start it on
     /// 127.0.0.1:8765, or use the one already there. `secrets` are keyring
     /// values as (env var, value), set only on a brain this app starts.
-    pub fn start(secrets: Vec<(String, String)>) -> Result<BrainProcess, String> {
+    pub fn start(secrets: SecretEnv, options: BrainOptions) -> Result<BrainProcess, String> {
         let env = |k: &str| std::env::var(k).ok();
         let exe = std::env::current_exe().ok();
         let launcher = locate(&env, &|p: &Path| p.is_file(), exe.as_deref());
-        Self::start_with(launcher, log_path(&env), BRAIN_PORT, secrets)
+        Self::start_with(launcher, log_path(&env), BRAIN_PORT, secrets, options)
     }
 
     pub fn start_with(
         launcher: Option<BrainLauncher>,
         log: Option<PathBuf>,
         port: u16,
-        secrets: Vec<(String, String)>,
+        secrets: SecretEnv,
+        options: BrainOptions,
     ) -> Result<BrainProcess, String> {
         let mut b = BrainProcess {
             launcher,
             log,
             port,
             secrets,
+            options,
             child: None,
         };
         b.ensure()?;
@@ -269,8 +399,9 @@ impl BrainProcess {
         let launcher = self.launcher.as_ref().ok_or(
             "no brain found: set FREEFALL_BRAIN_PYTHON, use the AppImage, or install freefall (pipx install freefall)",
         )?;
-        let mut cmd = launcher.serve_command(self.port);
+        let mut cmd = launcher.serve_command(self.port, &self.options)?;
         cmd.env("FREEFALL_EXIT_WITH_APP", "1");
+        cmd.envs(self.options.env()?);
         cmd.envs(self.secrets.iter().map(|(k, v)| (k, v)));
         let log = match &self.log {
             Some(p) => Some(open_log(p).map_err(|e| format!("could not open the brain log {}: {e}", p.display()))?),
@@ -308,11 +439,14 @@ impl BrainProcess {
     }
 
     /// After a settings or key change: stop our brain and start a new one
-    /// with `secrets` (None keeps the current ones). An external brain is
-    /// left alone; it keeps its own settings.
-    pub fn restart(&mut self, secrets: Option<Vec<(String, String)>>) -> Result<(), String> {
+    /// with `secrets` and `options` (None keeps the current ones). An
+    /// external brain is left alone; it keeps its own settings.
+    pub fn restart(&mut self, secrets: Option<SecretEnv>, options: Option<BrainOptions>) -> Result<(), String> {
         if let Some(s) = secrets {
             self.secrets = s;
+        }
+        if let Some(o) = options {
+            self.options = o;
         }
         if self.child.is_none() && port_open(self.port) {
             return Ok(());
@@ -437,7 +571,7 @@ mod tests {
     #[test]
     fn commands_are_loopback_and_isolated() {
         let py = BrainLauncher::Python(PathBuf::from("/app/python/bin/python3"));
-        let serve = py.serve_command(BRAIN_PORT);
+        let serve = py.serve_command(BRAIN_PORT, &BrainOptions::default()).unwrap();
         assert_eq!(serve.get_program(), "/app/python/bin/python3");
         assert_eq!(
             args(&serve),
@@ -458,7 +592,7 @@ mod tests {
         );
         let script = BrainLauncher::Script(PathBuf::from("/usr/bin/freefall"));
         assert_eq!(
-            args(&script.serve_command(9000)),
+            args(&script.serve_command(9000, &BrainOptions::default()).unwrap()),
             ["serve", "--host", "127.0.0.1", "--port", "9000"]
         );
         assert_eq!(
@@ -498,12 +632,92 @@ mod tests {
     }
 
     #[test]
+    fn model_choices_become_checked_serve_args_and_env() {
+        let o = BrainOptions {
+            provider: Some("openai-compatible:qwen3".into()),
+            decider: None,
+            stt: Some("parakeet:v3".into()),
+            stt_language: Some("de".into()),
+            compat_base_url: Some("https://llm.example.invalid/v1".into()),
+        };
+        assert_eq!(
+            o.serve_args().unwrap(),
+            [
+                "--provider",
+                "openai-compatible:qwen3",
+                "--stt",
+                "parakeet:v3",
+                "--stt-language",
+                "de"
+            ]
+        );
+        assert_eq!(
+            o.env().unwrap(),
+            [(
+                COMPAT_BASE_URL_ENV.to_string(),
+                "https://llm.example.invalid/v1".to_string()
+            )]
+        );
+        let script = BrainLauncher::Script(PathBuf::from("/usr/bin/freefall"));
+        let cmd = script.serve_command(9000, &o).unwrap();
+        assert_eq!(cmd.get_args().count(), 11);
+        assert!(BrainOptions::default().serve_args().unwrap().is_empty());
+        for bad in [
+            "two words",
+            "--config=/x",
+            "a\nb",
+            "sk-abcdefghijklmnopqrstuvwxyz123456",
+            "",
+        ] {
+            let o = BrainOptions {
+                provider: Some(bad.into()),
+                ..BrainOptions::default()
+            };
+            assert!(o.serve_args().is_err(), "{bad:?}");
+            assert!(script.serve_command(1, &o).is_err());
+        }
+        assert!(BrainOptions::from_settings(&Settings::default()).validate().is_ok());
+        for bad in ["ftp://x", "https://a b", "llm.example.invalid"] {
+            let o = BrainOptions {
+                compat_base_url: Some(bad.into()),
+                ..BrainOptions::default()
+            };
+            assert!(o.env().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_custom_key_is_aliased_for_the_brain() {
+        let mut env: SecretEnv = vec![
+            ("MY_LLM_KEY".into(), SecretValue::from_string("k1".into())),
+            (APP_KEYS_ENV.into(), SecretValue::from_string("MY_LLM_KEY".into())),
+        ];
+        alias_key(&mut env, "MY_LLM_KEY", COMPAT_KEY_ENV).unwrap();
+        let get = |env: &SecretEnv, k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str().to_string());
+        assert_eq!(get(&env, COMPAT_KEY_ENV).as_deref(), Some("k1"));
+        assert_eq!(
+            get(&env, APP_KEYS_ENV).as_deref(),
+            Some("MY_LLM_KEY,OPENAI_COMPATIBLE_API_KEY")
+        );
+        // Idempotent, and an explicit compat key wins.
+        alias_key(&mut env, "MY_LLM_KEY", COMPAT_KEY_ENV).unwrap();
+        assert_eq!(env.len(), 3);
+        let mut none: SecretEnv = Vec::new();
+        alias_key(&mut none, "MISSING", COMPAT_KEY_ENV).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
     fn debug_never_shows_secret_values() {
         let b = BrainProcess {
             launcher: None,
             log: None,
             port: BRAIN_PORT,
-            secrets: vec![("OPENROUTER_API_KEY".into(), "value-that-must-not-show".into())],
+            secrets: vec![(
+                "OPENROUTER_API_KEY".into(),
+                SecretValue::from_string("value-that-must-not-show".into()),
+            )],
+            options: BrainOptions::default(),
             child: None,
         };
         let s = format!("{b:?}");
@@ -522,16 +736,23 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         assert!(port_open(port));
         // Something already listens: used as is, nothing started, no launcher needed.
-        let mut b = BrainProcess::start_with(None, None, port, vec![("K".into(), "v".into())]).unwrap();
+        let mut b = BrainProcess::start_with(
+            None,
+            None,
+            port,
+            vec![("K".into(), SecretValue::from_string("v".into()))],
+            BrainOptions::default(),
+        )
+        .unwrap();
         assert!(b.is_external());
         b.wait_ready(Duration::from_secs(1)).unwrap();
-        b.restart(None).unwrap();
+        b.restart(None, None).unwrap();
         assert!(b.is_external());
         drop(l);
         // A parallel test may take the freed port at once; only check when it is free.
         if !port_open(port) {
             assert!(
-                BrainProcess::start_with(None, None, port, Vec::new())
+                BrainProcess::start_with(None, None, port, Vec::new(), BrainOptions::default())
                     .unwrap_err()
                     .contains("no brain found")
             );
@@ -570,7 +791,7 @@ mod tests {
                 drop(l);
                 // `false` as a fake script: exits at once, never listens.
                 let fake = BrainLauncher::Script(PathBuf::from("false"));
-                let b = BrainProcess::start_with(Some(fake), None, port, Vec::new()).unwrap();
+                let b = BrainProcess::start_with(Some(fake), None, port, Vec::new(), BrainOptions::default()).unwrap();
                 (!b.is_external()).then_some(b)
             })
             .expect("a free port");

@@ -136,6 +136,8 @@ TRANSLATE_WAIT_S = 3.0
 # the lines that changed; past this share of changed lines the new table is
 # sent whole and becomes the base.
 MAX_CHANGED_SHARE = 0.4
+# How long a text-first turn waits for the app's first element table.
+FIRST_TABLE_WAIT_S = 2.0
 # How long a turn waits for the warm-up the last turn sent.
 WARM_WAIT_S = 2.0
 
@@ -1067,7 +1069,16 @@ class Brain:
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if self.elements is None:
+            self.table = None
+        elif self.cfg.text_first:
+            # Text-first turns act only through the table: wait for the first one.
+            first = not getattr(self.elements, "received", 1)
+            self.table = await self.elements.wait_for(
+                frame.seq, frame.width, frame.height, timeout=FIRST_TABLE_WAIT_S if first else 0.3, first=True
+            )
+        else:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1507,7 +1518,9 @@ class Brain:
 
     def _examples_for(self, turn: int) -> list[str]:
         """Text examples for this turn: solved steps of similar tasks, or none."""
-        if self.task_examples is None or self.cfg.guide:
+        if self.task_examples is None or self.cfg.guide or self.cfg.text_first:
+            # Not in text-first (background) turns: the examples click at
+            # screen positions, these press listed elements by name.
             return []
         query = self._examples_query if self._examples_query else self.task
         picked = self.task_examples.for_task(query, turn=turn)
@@ -1613,7 +1626,7 @@ class Brain:
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
             else None
         )
-        if self.task_examples is not None and not self.cfg.guide:
+        if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
             self._translating = asyncio.ensure_future(self._english(task))
         if self.training is not None:

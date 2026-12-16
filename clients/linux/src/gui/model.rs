@@ -11,7 +11,14 @@ use crate::ui_state::{Phase, UiState};
 pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
 
 /// The on-device speech models `freefall speech-model` knows.
-pub const SPEECH_MODELS: [&str; 4] = ["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"];
+pub const SPEECH_MODELS: [&str; 6] = [
+    "cohere:transcribe-2",
+    "cohere:transcribe-2-nano",
+    "parakeet:v3",
+    "canary:180m-flash",
+    "whisper:small",
+    "whisper:turbo",
+];
 
 /// Key variables offered in Settings; the brain reads these names.
 pub const KNOWN_KEY_ENVS: [&str; 8] = [

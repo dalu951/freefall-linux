@@ -214,7 +214,7 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
     ));
     let provider = entry(s.provider.as_deref(), "planner (vendor:model)");
     let decider = entry(s.decider.as_deref(), "decider (vendor:model)");
-    let stt = entry(s.stt.as_deref(), "speech-to-text, e.g. whisper-local");
+    let stt = entry(s.stt.as_deref(), "speech-to-text, empty = automatic (Cohere on a GPU)");
     let lang = entry(s.stt_language.as_deref(), "language code, e.g. de");
     p.append(&row("Planner", &provider));
     p.append(&row("Decider", &decider));

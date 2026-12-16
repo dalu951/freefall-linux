@@ -87,7 +87,7 @@ FAIL=0
 # Build machine paths anywhere in the package, the bundled CPython included.
 LEAKS=$({ grep -rlF --binary-files=text -e "$ROOT" "$STAGE";
   # Third-party wheels carry SBOMs written on their own build machines (often
-  # /home/runner on GitHub). They hold no path of ours, except our repo path,
+  # the CI runner home on GitHub). They hold no path of ours, except our repo path,
   # which the line above still checks everywhere.
   grep -rlF --binary-files=text --exclude-dir=sboms -e "$HOME" "$STAGE"; } | sort -u || true)
 if [ -n "$LEAKS" ]; then

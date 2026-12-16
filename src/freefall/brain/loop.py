@@ -116,6 +116,12 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Text first: when the client sends the app's element table, planner
+    # turns and step_done questions go without the screenshot (the table is
+    # the screen; a picture costs the vision encoder seconds per turn). The
+    # model can still ask for one with `inspect`. Background mode on Linux,
+    # where every action goes through those elements anyway.
+    text_first: bool = False
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -1061,6 +1067,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            stable_first=self.cfg.text_first,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1068,7 +1075,14 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        text_only = self.text_only(table)
+        if text_only:
+            context += (
+                f"\nNo screenshot this turn: the listed elements are the app's screen. Should you need to see "
+                f"it, write inspect 0 0 {frame.width} {frame.height} and finish the turn."
+            )
+            logged += "\n(text only)"
+        images = ([] if text_only else list(frames)) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1368,6 +1382,10 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def text_only(self, table) -> bool:
+        """Leave the screenshot out (see BrainConfig.text_first)."""
+        return bool(self.cfg.text_first and table and len(table) >= 3 and not self.extra_images)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
@@ -1382,8 +1400,8 @@ class Brain:
             "the first step (an opened app is not a finished calculation, search or message). "
             "Old content that was there before these actions does not count."
             + f"\nActions so far: {'; '.join(self.confirmed[-8:]) or 'none'}"
-            + await self._app_state(frame),
-            images=[frame],
+            + (state := await self._app_state(frame)),
+            images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
             return None
@@ -1402,8 +1420,8 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
-            images=[frame],
+            text=f"Task: {self.task}\nExpected effect: {summary}" + (state := await self._app_state(frame)),
+            images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
             return None

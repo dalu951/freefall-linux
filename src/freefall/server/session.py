@@ -686,6 +686,7 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                text_first=self.mode == "background" and resolve_platform(self.platform) == "linux",
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,

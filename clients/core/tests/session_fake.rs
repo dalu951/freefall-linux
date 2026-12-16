@@ -199,7 +199,7 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([
         button("Search", [600, 300, 80, 30], true),
-        button("Later", [100, 100, 80, 30], false),
+        button("Later", [100, 400, 80, 30], false),
     ]);
     assert!(c.capture_once().unwrap());
     brain.expect("media");

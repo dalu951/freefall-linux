@@ -6,7 +6,13 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
-use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
+use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, Source};
+
+/// GTK ignores a button's second "click" action while the first one's press
+/// animation runs (GtkButton's 250 ms activate timeout): "1000" typed at
+/// 0.2 s per key came out as "100". A second press of the same object waits
+/// this long after the first.
+const SAME_PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
@@ -19,6 +25,7 @@ pub struct AtspiAx<S: Source> {
     /// wrong place of a full-screen frame. Elements then carry no position:
     /// they are pressed by name (`press #N`), never matched to a pixel click.
     pub no_positions: bool,
+    last_press: Option<(ObjRef, std::time::Instant)>,
 }
 
 impl<S: Source> AtspiAx<S> {
@@ -29,6 +36,7 @@ impl<S: Source> AtspiAx<S> {
             listed: Vec::new(),
             last_target: None,
             no_positions: false,
+            last_press: None,
         }
     }
 }
@@ -81,7 +89,16 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         .obj
         .clone();
         match action {
-            AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
+            AxAction::Press => {
+                if let Some((obj, at)) = &self.last_press
+                    && *obj == found
+                {
+                    std::thread::sleep(SAME_PRESS_GAP.saturating_sub(at.elapsed()));
+                }
+                let r = self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press");
+                self.last_press = Some((found, std::time::Instant::now()));
+                r
+            }
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
         }

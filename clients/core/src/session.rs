@@ -21,6 +21,10 @@ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::settle::{self, Outcome, Timing};
 use crate::transport::{Incoming, Transport};
 
+/// After a command's result: how long to listen for the plan's next line
+/// before settling and capturing.
+const NEXT_COMMANDS_WAIT: Duration = Duration::from_millis(300);
+
 /// How long `open` waits for the opened app's window to become active
 /// (full screen with element tables only).
 const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
@@ -93,6 +97,8 @@ pub struct Client<T: Transport> {
     table_serial: u32,
     arbiter: InputArbiter,
     in_flight: Vec<String>,
+    /// Messages read early (see `next_commands_waiting`), handled first.
+    stash: VecDeque<Incoming>,
     stopped: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -146,6 +152,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            stash: VecDeque::new(),
         }
     }
 
@@ -342,7 +349,11 @@ impl<T: Transport> Client<T> {
     /// time ran out is denied first.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.expire_confirm()?;
-        let text = match self.t.recv(timeout)? {
+        let next = match self.stash.pop_front() {
+            Some(m) => Some(m),
+            None => self.t.recv(timeout)?,
+        };
+        let text = match next {
             None => return Ok(None),
             Some(Incoming::Binary(b)) => {
                 self.on_binary(&b);
@@ -389,9 +400,21 @@ impl<T: Transport> Client<T> {
                 }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
-                let acted = !self.cfg.mode.posts_nothing() && results.iter().any(|r| r.ok);
+                // `done`, `say` and the like change nothing on screen: no
+                // settle (it waited the full first-change timeout for them).
+                let changes = |id: &str| {
+                    c.cmds.iter().find(|w| w.cmd_id == id).is_some_and(|w| {
+                        !matches!(crate::lines::parse(&w.line), Ok(crate::lines::Line::NoInput { .. }))
+                    })
+                };
+                let acted = !self.cfg.mode.posts_nothing() && results.iter().any(|r| r.ok && changes(&r.cmd_id));
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
-                if acted {
+                // The brain sends the next line of a plan as soon as this
+                // result arrives. When it is already here, run it first: the
+                // frame after the last line shows them all (a keypad entry
+                // took a settled capture and a table read per key).
+                let waiting = acted && self.next_commands_waiting()?;
+                if acted && !waiting {
                     self.capture_after_action(serial_before)?;
                 }
             }
@@ -599,6 +622,40 @@ impl<T: Transport> Client<T> {
         }
         self.capture_once()?;
         Ok(outcome)
+    }
+
+    /// Whether the brain's next commands arrived within a short moment (a
+    /// label or other message may come first). Whatever was read is kept
+    /// for `pump`, in order.
+    fn next_commands_waiting(&mut self) -> Result<bool, String> {
+        let is_commands = |m: &Incoming| match m {
+            Incoming::Text(t) => matches!(BrainEvent::parse(t), Ok(BrainEvent::Commands(_))),
+            _ => false,
+        };
+        if self.stash.iter().any(is_commands) {
+            return Ok(true);
+        }
+        let end = Instant::now() + NEXT_COMMANDS_WAIT;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            match self.t.recv(left)? {
+                None => return Ok(false),
+                Some(m) => {
+                    let commands = is_commands(&m);
+                    let closed = matches!(m, Incoming::Closed);
+                    self.stash.push_back(m);
+                    if commands {
+                        return Ok(true);
+                    }
+                    if closed {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
     }
 
     /// The sequence number of the last frame sent (0: none yet).

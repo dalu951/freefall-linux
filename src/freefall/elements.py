@@ -116,7 +116,18 @@ class ElementTable:
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for el in list(self.elements.values())[:limit]:
+        # What shows a result first: values (a display field), then text and
+        # labels, then the controls. A calculator's 40 first elements were
+        # its keypad, so the history ("345×12 = 4140") never reached a judge.
+        els = [el for el in self.elements.values() if element_name(el) or el.get("value")]
+
+        def rank(el: dict) -> int:
+            if el.get("value"):
+                return 0
+            role = element_role(el)
+            return 1 if role in STATE_TEXT_ROLES else 2
+
+        for el in sorted(els, key=rank)[:limit]:
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue
@@ -125,6 +136,10 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+# Roles that show content rather than act (a judge reads them before buttons).
+STATE_TEXT_ROLES = {"text", "statictext", "label", "heading", "paragraph", "cell"}
 
 
 def parse_table(data: dict) -> ElementTable:

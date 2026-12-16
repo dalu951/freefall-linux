@@ -418,6 +418,10 @@ def clears_input(text: str) -> bool:
     return any(CLEARS_INPUT.search(r.strip()) for r in readings(text))
 
 
+# One calculator or dial pad key: a digit, separator or operator.
+KEYPAD_TITLE = re.compile(r"[0-9]|[.,]|[+\-−×x*/÷=%]|\u200e?\(\s?\)|[()]|±|√")
+
+
 # A price on a button or menu item (Leihen 3,99 €, Donate $10): it pays.
 PRICE = re.compile(r"\d[\d.,]*\s*(?:€|\$|£|eur\b|usd\b|chf\b)|(?:€|\$|£)\s*\d")
 PRESS_ROLES = {"AXButton", "AXMenuItem", "button", "menuitem"}
@@ -835,10 +839,24 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
+        if cmd.verb == "el_press" and self.keypad_key(el) and not self.floor(cmd, "", [el]):
+            return f"keypad key {element_describe(el)}"
         if not self.fast_field(el) or self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
+
+    @staticmethod
+    def keypad_key(el) -> bool:
+        """A button whose own title is one digit or operator (a calculator or
+        dial pad key: "7", "+", "=", "÷"), outside any dialog. Pressing it only
+        enters that character; a risky label still asks through the floor."""
+        if not isinstance(el, dict) or str(el.get("role") or "") not in {"button", "AXButton"}:
+            return False
+        if "secure" in str(el.get("subrole") or "").lower() or element_dialog(el):
+            return False
+        title = str(el.get("title") or "").strip()
+        return bool(KEYPAD_TITLE.fullmatch(title))
 
     def relaxed_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
         """Relaxed only: why this `press #N` only opens or switches a view and

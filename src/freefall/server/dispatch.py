@@ -93,6 +93,7 @@ class WireGate(SafetyGate):
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
             risk_image=cfg.risk_image,
+            risk_level=cfg.risk_level,
         )
 
         self.held = session.held

@@ -136,12 +136,14 @@ jobs:
             e2e --exact "$t" --test-threads=1 --nocapture
           done
 
-  # The Linux client's real backends against a virtual display, and the
-  # AppImage build (never uploaded). Linux only, so no make target.
+  # The Linux client with every Linux feature (PipeWire capture, the GTK 4
+  # window): clippy and its tests, the real backends against a virtual
+  # display, then the AppImage and the .deb (built, never uploaded; no local
+  # speech-to-text, to keep the job short). Linux only, so no make target.
   linux-e2e:
     name: linux-e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -149,25 +151,32 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: System packages (virtual display, accessibility bus, GTK, PipeWire headers)
+      - name: System packages (virtual display, accessibility bus, GTK 3 fixture, GTK 4, PipeWire headers)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb at-spi2-core dbus dbus-x11 \
-            python3-gi gir1.2-gtk-3.0 libpipewire-0.3-dev clang
+            python3-gi gir1.2-gtk-3.0 libgtk-4-dev libpipewire-0.3-dev clang file
       - name: Install the brain for the client run
         run: |
           python -m pip install --disable-pip-version-check -e ".[dev]"
           echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - name: Rust toolchain (pinned)
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
           rustup default "$RUST_TOOLCHAIN"
+      - name: Clippy with PipeWire and the GTK window (warnings are errors)
+        run: cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire,gui --all-targets -- -D warnings
+      - name: Linux client tests with PipeWire and the GTK window
+        run: cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire,gui
       - name: Real X11 and AT-SPI backends against Xvfb and two GTK windows
         run: clients/linux/scripts/e2e.sh
-      - name: Wayland capture build (PipeWire)
-        run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
-        run: clients/linux/packaging/build-appimage.sh
+        run: clients/linux/packaging/build-appimage.sh --no-local-stt
+      - name: .deb with the same client and brain (built, never uploaded)
+        run: |
+          clients/linux/packaging/build-deb.sh --no-local-stt
+          dpkg-deb --info .scratch/deb/Freefall-linux-amd64.deb
+          dpkg-deb --contents .scratch/deb/Freefall-linux-amd64.deb | grep -q ' ./opt/freefall/usr/bin/freefall-linux$'
 
   swift:
     name: swift
@@ -274,7 +283,7 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           fail-on-severity: high
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, PSF-2.0, Python-2.0, Unicode-3.0, Unlicense, 0BSD, Zlib, CC0-1.0, IJG
+          allow-licenses: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, PSF-2.0, Python-2.0, Unicode-3.0, Unlicense, 0BSD, Zlib, CC0-1.0, IJG
           comment-summary-in-pr: never
 
   # Build only, never published: needs the standalone Python archive and its

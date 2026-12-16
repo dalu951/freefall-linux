@@ -3,6 +3,7 @@
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
+#   Freefall-linux-amd64.deb        clients/linux/packaging/build-deb.sh (same client and brain)
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (needs the
 #                                   FREEFALL_PY_URL and FREEFALL_PY_SHA256 repository variables)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
@@ -10,7 +11,8 @@
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
 # NOTARY_ISSUER exist there too.
 #
-# Freefall Linux Edition (fork): a v* tag builds the AppImage only. The DMG
+# Freefall Linux Edition (fork): a v* tag builds the AppImage and the .deb
+# (PipeWire capture, the GTK window, local speech-to-text). The DMG
 # and the MSI build only when the workflow is started by hand on a tag
 # (Actions, Release, Run workflow, "Use workflow from" the tag).
 name: Release
@@ -109,7 +111,7 @@ jobs:
   appimage:
     name: appimage
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -119,27 +121,41 @@ jobs:
         run: |
           if [ -x clients/linux/packaging/build-appimage.sh ]; then echo "appimage=true" >> "$GITHUB_OUTPUT"
           else echo "appimage=false" >> "$GITHUB_OUTPUT"; echo "::notice::no AppImage build script: no AppImage in this release"; fi
-      - name: System packages (PipeWire headers, clang)
+          if [ -x clients/linux/packaging/build-deb.sh ]; then echo "deb=true" >> "$GITHUB_OUTPUT"
+          else echo "deb=false" >> "$GITHUB_OUTPUT"; echo "::notice::no .deb build script: no .deb in this release"; fi
+      - name: System packages (PipeWire headers, GTK 4, clang)
         if: steps.has.outputs.appimage == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev clang file
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libgtk-4-dev clang file
       - name: Rust toolchain (pinned)
         if: steps.has.outputs.appimage == 'true'
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-      - name: Build the AppImage
+      - name: Build the AppImage (with local speech-to-text)
         if: steps.has.outputs.appimage == 'true'
         run: |
-          clients/linux/packaging/build-appimage.sh
+          clients/linux/packaging/build-appimage.sh --with-local-stt
           mkdir -p out
           cp .scratch/appimage/Freefall-x86_64.AppImage out/Freefall-linux-x86_64.AppImage
+      # The same client and brain under /opt/freefall. Its version is the tag
+      # without the "v"; started by hand on a branch, the pyproject version.
+      - name: Build the .deb (with local speech-to-text)
+        if: steps.has.outputs.appimage == 'true' && steps.has.outputs.deb == 'true'
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=()
+          case "$REF" in refs/tags/v*) version=(--version "${TAG#v}") ;; esac
+          clients/linux/packaging/build-deb.sh --with-local-stt "${version[@]}"
+          cp .scratch/deb/Freefall-linux-amd64.deb out/Freefall-linux-amd64.deb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: steps.has.outputs.appimage == 'true'
         with:
           name: release-appimage
-          path: out/Freefall-linux-x86_64.AppImage
+          path: out/Freefall-linux-*
           if-no-files-found: error
           retention-days: 7
 
@@ -220,7 +236,7 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-      # Fails on any file that is not an installer, the cask, the SBOM or
+      # Fails on any file that is not an installer (DMG, AppImage, .deb, MSI), the cask, the SBOM or
       # SHA256SUMS, and when SHA256SUMS does not match the files exactly.
       - name: Only release files in dist/
         run: python3 scripts/ci/release_files.py dist

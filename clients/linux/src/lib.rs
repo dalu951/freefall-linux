@@ -31,6 +31,7 @@ pub mod atspi;
 pub mod audio;
 pub mod ax;
 pub mod brain_proc;
+pub mod desktop_shortcut;
 pub mod display;
 pub mod evdev;
 pub mod input;
@@ -195,7 +196,7 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
         Some(m) => Ok(m),
         None if mode.posts_nothing() => Ok(ChannelMonitor::idle()),
         None => Err(format!(
-            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland), and none is available",
+            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland: the GlobalShortcuts portal, /dev/input or a COSMIC shortcut), and none is available",
             mode.as_str()
         )),
     }
@@ -321,6 +322,44 @@ mod linux {
             .collect()
     }
 
+    /// Last stop path on Wayland: a desktop shortcut (COSMIC) that runs
+    /// `freefall-linux --stop`. The call reaches the window's own control
+    /// (it stops the session there) or, in a CLI run, a control served here
+    /// that turns it into a stop for this run. The sender stays alive for
+    /// the run, so the monitor does not read as dead.
+    fn desktop_stop(tx: std::sync::mpsc::Sender<Signal>, keep: &mut KeepAlive) -> Result<(), String> {
+        use crate::desktop_shortcut as ds;
+        let env = |k: &str| std::env::var(k).ok();
+        if !ds::is_cosmic(&env) {
+            return Err("desktop shortcut: only set up on COSMIC".into());
+        }
+        let path = ds::cosmic_custom_path(&env).ok_or("desktop shortcut: no config folder")?;
+        let exe = ds::stop_command_exe(&env).ok_or("desktop shortcut: own path unknown")?;
+        let added = ds::ensure_cosmic_stop(&path, &exe).map_err(|e| format!("desktop shortcut: {e}"))?;
+        eprintln!(
+            "stop shortcut: {} (COSMIC custom shortcut{})",
+            ds::LABEL,
+            if added { ", added now" } else { "" }
+        );
+        let (fwd_tx, fwd_rx) = std::sync::mpsc::channel();
+        if let Ok(server) = crate::ipc::serve(fwd_tx) {
+            let stop_tx = tx.clone();
+            std::thread::Builder::new()
+                .name("freefall-stopkey".into())
+                .spawn(move || {
+                    for cmd in fwd_rx {
+                        if cmd == crate::ipc::IpcCommand::Stop && stop_tx.send(Signal::Stop).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| format!("desktop shortcut: {e}"))?;
+            keep.push(Box::new(server));
+        }
+        keep.push(Box::new(tx));
+        Ok(())
+    }
+
     pub fn build(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
@@ -390,7 +429,16 @@ mod linux {
                 // stop shortcut and no readable /dev/input means no monitor:
                 // acting modes are refused.
                 let primary = keep_guard(portal_dbus::start_shortcut_monitor(tx.clone()), &mut keep_alive);
-                let monitor = monitor_or_fallback(mode, primary, || evdev(tx)).ok().map(|_| monitor);
+                let desktop_tx = tx.clone();
+                let monitor = monitor_or_fallback(mode, primary, || evdev(tx))
+                    .or_else(|first| {
+                        if mode.posts_nothing() {
+                            return Err(first);
+                        }
+                        desktop_stop(desktop_tx, &mut keep_alive).map_err(|second| format!("{first}; {second}"))
+                    })
+                    .ok()
+                    .map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),

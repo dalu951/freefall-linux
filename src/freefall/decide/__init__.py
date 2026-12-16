@@ -8,6 +8,10 @@ Specs:
   jev[:<model>]                  TypeSafe Jev (optional)
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
+  laya[:<inner decider spec>]    experimental: Laya on this computer answers
+                                 addressed_to_agent, the inner decider (default
+                                 local) everything else, risk included,
+                                 e.g. laya:structured:openai-compatible:qwen3
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ DECIDERS: dict[str, str] = {
     "structured": "structured",
     "jev": "jev",
     "typesafe": "jev",
+    "laya": "laya",
 }
 
 

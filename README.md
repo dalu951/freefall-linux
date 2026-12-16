@@ -125,6 +125,60 @@ decider = "structured:openai-compatible:<model-name>"
 openai-compatible = "https://<your-server>/v1"
 ```
 
+### Local speech and decider options
+
+**Cohere Transcribe 2 on an NVIDIA GPU.** Two on-device speech models run through PyTorch and
+transformers: `cohere:transcribe-2-nano` (about 450M parameters, 0.9 GB download) and
+`cohere:transcribe-2` (2B, 4.3 GB). Both are Apache-2.0 and need no token. They need the
+`cohere-stt` extra, which no package ships because it is several GB:
+
+```bash
+pip install -e '.[cohere-stt]'
+freefall speech-model install cohere:transcribe-2-nano   # or cohere:transcribe-2
+```
+
+When you set no `stt` (no `--stt`, no `FREEFALL_STT`, no `stt =` in a config file), `freefall serve`
+picks the engine at start from the GPU's *free* memory, since a local LLM may share the card:
+
+| Free VRAM | Engine |
+|---|---|
+| 8 GB or more, `cohere:transcribe-2` downloaded | `cohere:transcribe-2` |
+| 2 GB or more, `cohere:transcribe-2-nano` downloaded | `cohere:transcribe-2-nano` |
+| less, no CUDA, extra missing or no Cohere model | `parakeet:v3` when it is downloaded, else the usual default |
+
+A downloaded model wins over a bigger one that is not: with only Nano on disk, Nano is used and
+the log says that the 2B model would fit. The brain prints its choice and the reason
+(`note: speech-to-text ...`), and `freefall doctor` shows it under "Speech-to-text engine". An
+explicit `stt` always wins. Without CUDA a Cohere model still runs on the CPU, more slowly.
+
+German push-to-talk benchmark (100 FLEURS de_de test sentences, batch size 1, RTX 4070 Ti SUPER
+16 GB; CPU numbers are from a loaded host with 2 threads and are upper bounds):
+
+| Engine | Device | WER | 4 s clip to text (median) | Peak VRAM |
+|---|---|---|---|---|
+| `parakeet:v3` (int8) | CPU | 6.77 % | 0.40 s | 0 |
+| `cohere:transcribe-2-nano` | GPU bf16 | 4.94 % | 0.13 s | 1.1 GB |
+| `cohere:transcribe-2` | GPU bf16 | 3.21 % | 0.18 s | 4.3 GB |
+| `cohere:transcribe-2-nano` | CPU fp32 | 5.67 % (30 clips; Parakeet 8.02 % on the same) | 0.58 s | 0 |
+
+Partial transcripts re-decode the growing buffer once a second; Nano on the GPU needs at most
+0.32 s for 8 s of speech.
+
+**Laya decider (experimental).** `laya:<decider>` answers only "was that addressed to the
+assistant?" on this computer with [Laya](https://huggingface.co/convaiinnovations/laya) (pinned
+revision) and sends every other question, risk included, to the decider after the colon. If Laya
+is missing or fails, that decider answers instead. Install the `laya` extra and set, for example:
+
+```toml
+decider = "laya:structured:openai-compatible:<model-name>"   # or "laya:local"
+```
+
+On a small hand-labelled German and English set (28 utterances), Laya scored AUC 0.96 and 82 %
+accuracy against 64 % for the offline heuristic, at about 20 ms per call on the GPU (0.4 s on a
+CPU). It missed most irreversible actions when asked about risk, which is why risk never goes to
+it. The set is small and the prompt was tuned on it: check it on your own speech before relying
+on it.
+
 ## Install
 
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).

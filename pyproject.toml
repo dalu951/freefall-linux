@@ -97,7 +97,7 @@ local-stt = [
 # CUDA. Opt-in: no brain ships it and nothing installs it at runtime; the
 # models go into the Hugging Face cache (freefall speech-model install).
 cohere-stt = [
-  "torch==2.11.0",
+  "torch==2.13.0",
   "transformers==5.27.1",
   "huggingface-hub==2.7.0",
   "safetensors==0.8.0",
@@ -109,7 +109,7 @@ cohere-stt = [
 laya = [
   "laya==0.6.0",
   "vegaml==0.20.8",
-  "torch==2.11.0",
+  "torch==2.13.0",
   "transformers==5.27.1",
   "huggingface-hub==2.7.0",
   "safetensors==0.8.0",

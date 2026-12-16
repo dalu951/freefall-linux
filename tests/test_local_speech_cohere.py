@@ -4,7 +4,6 @@ torch, transformers and huggingface_hub are stand-ins."""
 import sys
 import types
 
-import numpy as np
 import pytest
 
 from freefall import config as config_mod
@@ -186,7 +185,7 @@ def fake_torch(monkeypatch):
 
 
 def pcm(seconds=1.0):
-    return (np.zeros(int(16000 * seconds), np.int16)).tobytes()
+    return bytes(2 * int(16000 * seconds))
 
 
 def test_gpu_when_cuda_works(fake_torch):

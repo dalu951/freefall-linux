@@ -30,6 +30,7 @@
 pub mod atspi;
 pub mod audio;
 pub mod ax;
+pub mod brain_proc;
 pub mod display;
 pub mod input;
 pub mod keysyms;
@@ -38,8 +39,10 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod settings;
 pub mod target;
 pub mod tray;
+pub mod ui_state;
 pub mod windows;
 
 #[cfg(target_os = "linux")]

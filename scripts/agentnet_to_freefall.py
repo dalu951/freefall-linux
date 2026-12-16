@@ -213,6 +213,11 @@ def main() -> int:
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--all", action="store_true", help="keep failed and unverified tasks too")
+    ap.add_argument(
+        "--index",
+        action="store_true",
+        help="write the compact text index for <data_dir>/examples/ (task, turn, context, answer) instead",
+    )
     a = ap.parse_args()
     system = system_prompt("pixels", platform="linux", app_client=True)
     if a.images:
@@ -237,6 +242,10 @@ def main() -> int:
             kept += bool(ex)
             steps += len(ex)
             for e in ex:
+                if a.index:
+                    # The turn text without its task line and its closing "Turn N of 30" line.
+                    context = "\n".join(e["user"].split("\n")[1:-1])
+                    e = {"task": e["task"], "turn": e["turn"], "context": context, "answer": e["response"]}
                 dst.write(json.dumps(e, ensure_ascii=False) + "\n")
     print(f"{tasks} tasks, {kept} with examples, {steps} steps -> {a.dst}")
     return 0

@@ -37,6 +37,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..task_examples import render as render_examples
 from ..providers.base import Message, Provider
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
@@ -240,6 +241,7 @@ class Brain:
         elements=None,
         app_notes=None,
         training=None,
+        task_examples=None,
     ):
         self.provider = provider
         # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
@@ -247,6 +249,8 @@ class Brain:
         self._train_turn = None
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # Solved steps from similar tasks (task_examples.TaskExamples); None = off.
+        self.task_examples = task_examples
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -1068,6 +1072,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             stable_first=self.cfg.text_first,
+            examples=self._examples_for(turn),
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1381,6 +1386,15 @@ class Brain:
         if not front or same_app(self._opened, front):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
+
+    def _examples_for(self, turn: int) -> list[str]:
+        """Text examples for this turn: solved steps of similar tasks, or none."""
+        if self.task_examples is None or self.cfg.guide:
+            return []
+        picked = self.task_examples.for_task(self.task, turn=turn)
+        if turn == 1:
+            self._log("task_examples", count=len(picked), scores=[round(s, 2) for s, _ in picked])
+        return render_examples(picked)
 
     def text_only(self, table) -> bool:
         """Leave the screenshot out (see BrainConfig.text_first)."""

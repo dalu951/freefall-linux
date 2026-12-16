@@ -321,6 +321,7 @@ def build_context(
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
     stable_first: bool = False,
+    examples: list[str] | None = None,
 ) -> str:
     """The user message of one planner turn. `stable_first` puts the parts
     that rarely change (hints, then the element table) before the task and
@@ -364,9 +365,12 @@ def build_context(
         more = ", more not listed" if elements_truncated else ""
         table.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         table.extend(elements)
+    # Examples first: they change only with the task and turn, not with the screen.
     if stable_first:
-        lines = [*(hints or []), *table, *lines]
-    else:
+        lines = [*(examples or []), *(hints or []), *table, *lines]
+    elif examples:
+        lines = [*examples, *lines]
+    if not stable_first:
         lines.extend(table)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))

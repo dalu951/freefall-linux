@@ -1643,6 +1643,8 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     p = Path(prefix)
     if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
         origin = "bundled in Freefall.app"
+    elif p.name == "python" and (p.parent / "AppRun").exists():
+        origin = "bundled in the Freefall AppImage or .deb"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
     else:

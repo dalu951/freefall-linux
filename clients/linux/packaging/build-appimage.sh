@@ -89,6 +89,17 @@ export RUSTFLAGS="--remap-path-prefix=$HOME=/build-home --remap-path-prefix=$CAR
 export CARGO_TARGET_DIR="$OUT/target"
 cargo build --locked --release --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux "${FEATURES[@]}"
 
+# The client links against this machine's glibc. Refuse one that needs a
+# newer glibc than the oldest supported distribution (Ubuntu 24.04: 2.39);
+# FREEFALL_MAX_GLIBC overrides it for a local build.
+MAX_GLIBC=${FREEFALL_MAX_GLIBC:-2.39}
+NEED_GLIBC=$(objdump -T "$CARGO_TARGET_DIR/release/freefall-linux" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1)
+if [ -n "$NEED_GLIBC" ] && [ "$(printf '%s\n%s\n' "$NEED_GLIBC" "$MAX_GLIBC" | sort -V | tail -n1)" != "$MAX_GLIBC" ]; then
+  echo "the client needs glibc $NEED_GLIBC, newer than $MAX_GLIBC: build on Ubuntu 24.04 (or set FREEFALL_MAX_GLIBC)" >&2
+  exit 1
+fi
+echo "client needs glibc ${NEED_GLIBC:-?} (limit $MAX_GLIBC)"
+
 echo "2/6 AppDir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin"
@@ -99,6 +110,8 @@ install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.s
 # AppRun starts the window without arguments only when the client has one.
 mkdir -p "$APPDIR/usr/share/freefall"
 printf '%s\n' "${FEATS[@]}" >"$APPDIR/usr/share/freefall/features"
+# build-deb.sh turns this into the libc6 dependency.
+echo "${NEED_GLIBC:-2.17}" >"$APPDIR/usr/share/freefall/glibc"
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/

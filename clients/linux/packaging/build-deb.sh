@@ -62,7 +62,9 @@ install -m 0644 "$PKG/freefall.svg" "$STAGE/usr/share/icons/hicolor/scalable/app
 
 FEATURES_FILE="$STAGE/opt/freefall/usr/share/freefall/features"
 # The standalone CPython needs only glibc; the rest follows the client's features.
-DEPENDS="libc6 (>= 2.17), at-spi2-core"
+# The client needs the glibc it was built against (build-appimage.sh records it).
+GLIBC_MIN=$(cat "$STAGE/opt/freefall/usr/share/freefall/glibc" 2>/dev/null || echo 2.17)
+DEPENDS="libc6 (>= $GLIBC_MIN), at-spi2-core"
 grep -qx pipewire "$FEATURES_FILE" && DEPENDS="$DEPENDS, libpipewire-0.3-0t64 | libpipewire-0.3-0"
 grep -qx gui "$FEATURES_FILE" && DEPENDS="$DEPENDS, libgtk-4-1"
 SIZE_KB=$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)

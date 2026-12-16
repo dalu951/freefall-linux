@@ -32,6 +32,7 @@ pub mod audio;
 pub mod ax;
 pub mod brain_proc;
 pub mod display;
+pub mod evdev;
 pub mod input;
 pub mod ipc;
 pub mod keysyms;
@@ -52,6 +53,8 @@ pub mod windows;
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
 pub mod audio_cmd;
+#[cfg(target_os = "linux")]
+pub mod evdev_monitor;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]

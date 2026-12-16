@@ -67,6 +67,8 @@ pub mod pw_audio;
 #[cfg(target_os = "linux")]
 pub mod tray_dbus;
 #[cfg(target_os = "linux")]
+pub mod wl_window;
+#[cfg(target_os = "linux")]
 pub mod x11;
 
 use std::cell::RefCell;
@@ -338,6 +340,15 @@ mod linux {
             .collect()
     }
 
+    /// The target's window through the compositor's own capture protocols,
+    /// or None (then the portal is used).
+    fn window_capture(target: TargetBinding) -> Option<wl_window::WindowCapture> {
+        let wl = wl_window::WindowCapturer::connect().ok()?;
+        let mut src = atspi_dbus::DbusSource::connect().ok()?;
+        let titles = Box::new(move || atspi::window_titles(&mut src, target, &ProcProbe));
+        Some(wl_window::WindowCapture::new(wl, target, titles))
+    }
+
     /// Last stop path on Wayland: a desktop shortcut (COSMIC) that runs
     /// `freefall-linux --stop`. The call reaches the window's own control
     /// (it stops the session there) or, in a CLI run, a control served here
@@ -387,9 +398,13 @@ mod linux {
         };
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
         // neither connects to the accessibility bus nor turns it on.
+        // Wayland Private mode without Drive captures the app's own window
+        // (wl_window): positions relative to that window land on the frame.
+        let window_coords = server == DisplayServer::Wayland && mode != Mode::Drive;
         let mut atspi = match private {
             Some(_) => Some(
                 atspi_dbus::DbusSource::connect()
+                    .map(|s| if window_coords { s.window_coordinates() } else { s })
                     .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
             ),
             // Full screen: the active app's elements, when the bus is there.
@@ -436,6 +451,39 @@ mod linux {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
                     _ => None,
                 };
+                // Private mode without Drive: capture the app's own window
+                // through the compositor when it offers that (COSMIC). No
+                // portal dialog, and the window may stay behind others, so
+                // Background mode works while the user uses another app.
+                if let (Some(t), false) = (target, mode == Mode::Drive)
+                    && let Some(capture) = window_capture(t)
+                {
+                    let monitor = monitor_or_fallback(
+                        mode,
+                        keep_guard(portal_dbus::start_shortcut_monitor(tx.clone()), &mut keep_alive),
+                        || evdev(tx.clone()),
+                    )
+                    .or_else(|first| {
+                        if mode.posts_nothing() {
+                            return Err(first);
+                        }
+                        desktop_stop(tx, &mut keep_alive).map_err(|second| format!("{first}; {second}"))
+                    })
+                    .ok()
+                    .map(|_| monitor);
+                    return Ok(Real {
+                        backends: Backends {
+                            capture: Box::new(capture),
+                            ax: ax_backend(atspi, false),
+                            input: Box::new(input::ElementsOnly),
+                            probe: Box::new(ProcProbe),
+                        },
+                        target: Some(t),
+                        monitor,
+                        keep_alive,
+                        ax_full_screen,
+                    });
+                }
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);

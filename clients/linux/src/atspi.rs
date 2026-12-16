@@ -214,6 +214,21 @@ pub fn target_apps(
     Ok(out)
 }
 
+/// Titles of the target's top-level windows (children of its app roots).
+pub fn window_titles(src: &mut dyn Source, target: TargetBinding, probe: &dyn ProcessProbe) -> Vec<String> {
+    let mut out = Vec::new();
+    for app in target_apps(src, target, probe).unwrap_or_default() {
+        for w in src.children(&app).unwrap_or_default() {
+            if let Ok(i) = src.info(&w)
+                && !i.name.trim().is_empty()
+            {
+                out.push(i.name);
+            }
+        }
+    }
+    out
+}
+
 /// The app with the active top-level window (state ACTIVE on a child of
 /// its root), bound to its pid and start time. None when no app says so.
 pub fn active_app(src: &mut dyn Source, probe: &dyn ProcessProbe) -> Option<TargetBinding> {

@@ -132,6 +132,17 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# Linux Background mode acts only through the app's accessibility elements
+# (AT-SPI): no pointer and no keyboard, so the user's focus stays where it is.
+LINUX_BACKGROUND_HINT = (
+    "Mode: background. The app runs behind the user's windows and you act only through its listed elements: "
+    'press "Name" (the one button with exactly that name, e.g. press "7" or press "="), press #N (a listed '
+    'element), type #N "text" (fields), focus #N. Clicks at X Y, plain type and press keys do nothing here. '
+    "To enter a calculation, press the keypad buttons by name, one line each, in the order the characters are "
+    'written: 12+7 is press "1", press "2", press "+", press "7", press "=". Press = once: a second = repeats '
+    "the last operation. Then read the result from the elements or the screenshot and finish with done."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

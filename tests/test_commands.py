@@ -112,3 +112,41 @@ def test_linux_app_prompt_opens_apps_directly():
     assert "to open the app search" not in p
     # The terminal runner has no launcher: it keeps the app search.
     assert "to open the app search" in system_prompt(app_client=False, platform="linux")
+
+
+def test_press_with_a_name_corrects_a_slipped_element_id():
+    from freefall.commands import Rejected
+
+    els = {
+        5: dict(role="button", title="Hauptmenü", x=0, y=0, w=10, h=10),
+        33: dict(role="button", title="4", x=0, y=20, w=10, h=10),
+        34: dict(role="button", title="5", x=20, y=20, w=10, h=10),
+        40: dict(role="button", title="x", x=0, y=40, w=10, h=10),
+        41: dict(role="button", title="x", x=20, y=40, w=10, h=10),
+    }
+    ok = parse_line('press #33 "4"', width=100, height=100, elements=els)
+    assert ok.verb == "el_press" and ok.args["el"] == 33
+    fixed = parse_line('press #34 "4"', width=100, height=100, elements=els)
+    assert fixed.verb == "el_press" and fixed.args["el"] == 33
+    assert isinstance(parse_line('press #5 "9"', width=100, height=100, elements=els), Rejected)
+    assert isinstance(parse_line('press #5 "x"', width=100, height=100, elements=els), Rejected)  # two named x
+    assert isinstance(parse_line("press #33 double", width=100, height=100, elements=els), Rejected)
+
+
+def test_press_by_name_picks_the_one_element_with_that_name():
+    from freefall.commands import Rejected
+
+    els = {
+        5: dict(role="button", title="Hauptmenü", x=0, y=0, w=10, h=10),
+        33: dict(role="button", title="4", x=0, y=20, w=10, h=10),
+        40: dict(role="button", title="x", x=0, y=40, w=10, h=10),
+        41: dict(role="button", title="x", x=20, y=40, w=10, h=10),
+        42: dict(role="button", title="=", x=40, y=40, w=10, h=10),
+        50: dict(role="text", title="=", x=0, y=60, w=10, h=10),
+    }
+    assert parse_line('press "="', width=100, height=100, elements=els).args["el"] == 42
+    four = parse_line('press "4"', width=100, height=100, elements=els)
+    assert four.verb == "el_press" and four.args["el"] == 33
+    assert isinstance(parse_line('click "x"', width=100, height=100, elements=els), Rejected)
+    # No table: a quoted press is not an element press.
+    assert getattr(parse_line('press "4"', width=100, height=100), "verb", None) != "el_press"

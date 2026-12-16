@@ -25,6 +25,10 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const DOCUMENT: &str = "org.a11y.atspi.Document";
 /// ATSPI_COORD_TYPE_SCREEN.
 const COORD_SCREEN: u32 = 0;
+/// ATSPI_COORD_TYPE_WINDOW: relative to the element's own top-level window.
+/// On Wayland, screen coordinates are not known to apps (GTK 4 returns
+/// parent-relative values), so Private mode over a window capture uses these.
+const COORD_WINDOW: u32 = 1;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -34,6 +38,7 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 
 pub struct DbusSource {
     conn: Connection,
+    coords: u32,
 }
 
 impl DbusSource {
@@ -69,7 +74,17 @@ impl DbusSource {
             .method_timeout(CALL_TIMEOUT)
             .build()
             .map_err(e)?;
-        Ok(DbusSource { conn })
+        Ok(DbusSource {
+            conn,
+            coords: COORD_SCREEN,
+        })
+    }
+
+    /// Element positions relative to their own window (a window capture is
+    /// the frame), instead of the screen.
+    pub fn window_coordinates(mut self) -> Self {
+        self.coords = COORD_WINDOW;
+        self
     }
 
     fn call<B, R>(&self, dest: &str, path: &str, iface: &str, method: &str, body: &B) -> Result<R, String>
@@ -136,7 +151,7 @@ impl Source for DbusSource {
         let (b, p) = (o.bus.as_str(), o.path.as_str());
         let interfaces: Vec<String> = self.call(b, p, ACCESSIBLE, "GetInterfaces", &())?;
         let extents = if interfaces.iter().any(|i| i == COMPONENT) {
-            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(COORD_SCREEN,))
+            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(self.coords,))
                 .ok()
                 .map(|(x, y, w, h)| [x, y, w, h])
         } else {
@@ -182,10 +197,18 @@ impl Source for DbusSource {
         if actions.is_empty() {
             return Err("bad_command: the element has no action".into());
         }
+        // GetActions gives localized names ("Klicken" in German); GetName
+        // is the toolkit's own name ("click"). Both are matched.
         let names: HashMap<String, i32> = actions
             .iter()
             .enumerate()
-            .map(|(i, a)| (a.0.to_lowercase(), i as i32))
+            .flat_map(|(i, a)| {
+                let raw: Option<String> = self.call(&o.bus, &o.path, ACTION, "GetName", &(i as i32,)).ok();
+                [Some(a.0.to_lowercase()), raw.map(|r| r.to_lowercase())]
+                    .into_iter()
+                    .flatten()
+                    .map(move |n| (n, i as i32))
+            })
             .collect();
         // Only a known press-like action: the first action of an unknown
         // element could do anything (delete, expand, open a menu).

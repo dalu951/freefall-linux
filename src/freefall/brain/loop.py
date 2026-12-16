@@ -1126,7 +1126,15 @@ class Brain:
         assessments = []
         disp_task = asyncio.create_task(dispatcher())
         replan_task = None
-        replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
+        # Background mode: the user works elsewhere and the frames show only
+        # the target app, so a change there is the agent's own doing (a
+        # keypad press updating the display). Live, the check stopped every
+        # turn after its first press of "12+7=".
+        replan = (
+            self.cfg.replan_check
+            if self.cfg.replan_check is not None
+            else not (self.cfg.dry_run or self.cfg.background)
+        )
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)

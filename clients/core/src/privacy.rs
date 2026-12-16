@@ -218,8 +218,9 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// Controls whose text children are their own label (not page content).
 const LABELLED: [&str; 6] = ["button", "link", "tab", "menuitem", "checkbox", "radio"];
 
-/// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
+/// Build the numbered element table of the bound target: controls (enabled
+/// or not, so a button turning enabled renumbers nothing), then text and
+/// images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
@@ -239,7 +240,9 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
-            Some(if n.enabled { 0 } else { 1 })
+            // Enabled or not, one group: a button turning enabled (Undo after
+            // the first key) must not renumber every element after it.
+            Some(0)
         } else if CONTENT.contains(&n.role.as_str()) && !in_control {
             Some(2)
         } else {
@@ -460,9 +463,10 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                (1, "User".to_string(), None),
-                (2, "Sign in".to_string(), None),
-                (3, "Later".to_string(), Some(false)),
+                // Reading order, enabled or not (Later sits above User).
+                (1, "Later".to_string(), Some(false)),
+                (2, "User".to_string(), None),
+                (3, "Sign in".to_string(), None),
                 (4, "Welcome".to_string(), None),
             ]
         );

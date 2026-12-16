@@ -96,6 +96,9 @@ struct Main {
     level: gtk::LevelBar,
     feed: gtk::ListBox,
     feed_scroll: gtk::ScrolledWindow,
+    live_box: gtk::Box,
+    spinner: gtk::Spinner,
+    live: gtk::Label,
 }
 
 struct Confirm {
@@ -125,6 +128,7 @@ struct App {
     settings_win: RefCell<Option<settings_view::SettingsView>>,
     onboarding: RefCell<Option<settings_view::Onboarding>>,
     rendering: Cell<bool>,
+    working_since: Cell<Option<std::time::Instant>>,
     feed_len: Cell<usize>,
     tray: RefCell<Option<crate::tray_dbus::Tray>>,
     last_tray: Cell<Option<(TrayState, MenuView)>>,
@@ -259,6 +263,7 @@ fn start(gtk_app: &gtk::Application, g: &GuiArgs, worker_slot: &WorkerSlot) -> R
         settings_win: RefCell::new(None),
         onboarding: RefCell::new(None),
         rendering: Cell::new(false),
+        working_since: Cell::new(None),
         feed_len: Cell::new(0),
         tray: RefCell::new(None),
         last_tray: Cell::new(None),
@@ -363,98 +368,149 @@ fn label(text: &str) -> gtk::Label {
     l
 }
 
+/// The window's own look (style.css), for the whole display once.
+fn load_css() {
+    let css = gtk::CssProvider::new();
+    css.load_from_string(include_str!("gui/style.css"));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
 fn build_main(gtk_app: &gtk::Application) -> Main {
+    load_css();
     let window = gtk::ApplicationWindow::builder()
         .application(gtk_app)
         .title("Freefall")
-        .default_width(380)
-        .default_height(540)
+        .default_width(420)
+        .default_height(640)
         .build();
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    root.set_margin_top(12);
-    root.set_margin_bottom(12);
-    root.set_margin_start(12);
-    root.set_margin_end(12);
+    window.add_css_class("freefall");
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_margin_top(14);
+    root.set_margin_bottom(14);
+    root.set_margin_start(14);
+    root.set_margin_end(14);
 
-    let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // Header: where Freefall stands, who sees the screen, settings.
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let pill = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    pill.add_css_class("status-pill");
     let dot = gtk::Label::new(Some("●"));
-    let status = label("");
-    status.set_hexpand(true);
+    dot.add_css_class("dot");
+    let status = gtk::Label::new(None);
+    status.set_xalign(0.0);
+    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    pill.append(&dot);
+    pill.append(&status);
+    let badge = gtk::Label::new(None);
+    badge.add_css_class("privacy-chip");
+    badge.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    badge.set_hexpand(true);
+    badge.set_halign(gtk::Align::Start);
     let settings_btn = gtk::Button::from_icon_name("emblem-system-symbolic");
     settings_btn.set_tooltip_text(Some("Settings"));
     settings_btn.set_widget_name("settings");
-    head.append(&dot);
-    head.append(&status);
+    settings_btn.add_css_class("flat-icon");
+    head.append(&pill);
+    head.append(&badge);
     head.append(&settings_btn);
     root.append(&head);
 
-    let badge = label("");
-    badge.add_css_class("dim-label");
-    root.append(&badge);
-
-    let stop = gtk::Button::with_label("STOP  (Esc)");
-    stop.add_css_class("destructive-action");
-    stop.set_widget_name("stop");
-    stop.set_height_request(56);
-    root.append(&stop);
-
-    let error_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let error_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    error_box.add_css_class("banner");
+    error_box.add_css_class("error-banner");
     let error = label("");
-    error.add_css_class("error");
     error.set_hexpand(true);
     let dismiss = gtk::Button::with_label("Dismiss");
     dismiss.set_widget_name("dismiss");
+    dismiss.add_css_class("flat");
+    dismiss.set_valign(gtk::Align::Center);
     error_box.append(&error);
     error_box.append(&dismiss);
     root.append(&error_box);
     let notice = label("");
-    notice.add_css_class("warning");
+    notice.add_css_class("banner");
+    notice.add_css_class("notice-banner");
     root.append(&notice);
 
-    let grid = gtk::Grid::new();
-    grid.set_row_spacing(6);
-    grid.set_column_spacing(8);
+    // What Freefall did and said, newest last.
+    let feed = gtk::ListBox::new();
+    feed.set_selection_mode(gtk::SelectionMode::None);
+    feed.add_css_class("feed");
+    feed.set_placeholder(Some(&empty_state()));
+    let feed_scroll = gtk::ScrolledWindow::builder()
+        .child(&feed)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    feed_scroll.add_css_class("feed-area");
+    root.append(&feed_scroll);
+
+    // While a task runs: a spinner and how long it has taken.
+    let live_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    live_box.add_css_class("live-status");
+    let spinner = gtk::Spinner::new();
+    let live = gtk::Label::new(None);
+    live.set_xalign(0.0);
+    live_box.append(&spinner);
+    live_box.append(&live);
+    live_box.set_visible(false);
+    root.append(&live_box);
+
+    // The composer: the task, the microphone and Stop in one card.
+    let composer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    composer.add_css_class("composer");
+    let entry = gtk::Entry::new();
+    entry.set_placeholder_text(Some("Tell Freefall what to do…"));
+    entry.set_hexpand(true);
+    let ptt = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
+    ptt.set_tooltip_text(Some("Hold to talk"));
+    ptt.add_css_class("round");
+    ptt.add_css_class("mic");
+    ptt.set_valign(gtk::Align::Center);
+    let stop = gtk::Button::with_label("■  Stop  ·  Esc");
+    stop.set_tooltip_text(Some("Stop everything (Esc)"));
+    stop.add_css_class("stop-pill");
+    stop.set_widget_name("stop");
+    stop.set_valign(gtk::Align::Center);
+    composer.append(&entry);
+    composer.append(&ptt);
+    composer.append(&stop);
+    root.append(&composer);
+    let level = gtk::LevelBar::for_interval(0.0, 1.0);
+    level.add_css_class("level");
+    root.append(&level);
+
+    // Mode and scope as small pickers under the composer.
+    let pickers = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    pickers.add_css_class("pickers");
     let mode = gtk::DropDown::from_strings(&model::MODES.map(crate::tray::mode_label));
-    mode.set_hexpand(true);
-    grid.attach(&label("Mode"), 0, 0, 1, 1);
-    grid.attach(&mode, 1, 0, 1, 1);
+    mode.set_tooltip_text(Some("Mode"));
     let scope = gtk::DropDown::from_strings(&["Full screen", "Private app"]);
-    grid.attach(&label("Scope"), 0, 1, 1, 1);
-    grid.attach(&scope, 1, 1, 1, 1);
-    root.append(&grid);
+    scope.set_tooltip_text(Some("What Freefall sees"));
+    let mode_label = gtk::Label::new(Some("Mode"));
+    mode_label.add_css_class("picker-label");
+    let scope_label = gtk::Label::new(Some("Sees"));
+    scope_label.add_css_class("picker-label");
+    pickers.append(&mode_label);
+    pickers.append(&mode);
+    pickers.append(&scope_label);
+    pickers.append(&scope);
+    root.append(&pickers);
 
     let apps_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    apps_row.add_css_class("pickers");
     let apps_model = gtk::StringList::new(&[]);
     let apps = gtk::DropDown::new(Some(apps_model.clone()), gtk::Expression::NONE);
     apps.set_hexpand(true);
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Refresh the app list"));
     refresh.set_widget_name("refresh-apps");
+    refresh.add_css_class("flat-icon");
     apps_row.append(&apps);
     apps_row.append(&refresh);
     root.append(&apps_row);
-
-    let talk = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Tell Freefall what to do…"));
-    entry.set_hexpand(true);
-    let ptt = gtk::Button::from_icon_name("audio-input-microphone-symbolic");
-    ptt.set_tooltip_text(Some("Hold to talk"));
-    talk.append(&entry);
-    talk.append(&ptt);
-    root.append(&talk);
-    let level = gtk::LevelBar::for_interval(0.0, 1.0);
-    root.append(&level);
-
-    let feed = gtk::ListBox::new();
-    feed.set_selection_mode(gtk::SelectionMode::None);
-    let feed_scroll = gtk::ScrolledWindow::builder()
-        .child(&feed)
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
-    root.append(&label("Activity"));
-    root.append(&feed_scroll);
 
     window.set_child(Some(&root));
     Main {
@@ -475,7 +531,83 @@ fn build_main(gtk_app: &gtk::Application) -> Main {
         level,
         feed,
         feed_scroll,
+        live_box,
+        spinner,
+        live,
     }
+}
+
+/// What the feed shows before the first task.
+fn empty_state() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    b.add_css_class("empty-state");
+    b.set_valign(gtk::Align::Center);
+    let icon = gtk::Image::from_icon_name("input-keyboard-symbolic");
+    icon.set_pixel_size(40);
+    icon.set_opacity(0.5);
+    let title = gtk::Label::new(Some("What should Freefall do?"));
+    title.add_css_class("empty-title");
+    let hint = gtk::Label::new(Some(
+        "Type a task below, or hold the microphone and say it.\nEsc stops everything at once.",
+    ));
+    hint.add_css_class("empty-hint");
+    hint.set_justify(gtk::Justification::Center);
+    hint.set_wrap(true);
+    b.append(&icon);
+    b.append(&title);
+    b.append(&hint);
+    b
+}
+
+/// One feed line as a row: a task, a reply, a step, a result or a note.
+fn feed_row(line: &str) -> gtk::Box {
+    let (kind, icon, text) = if let Some(rest) = line.strip_prefix("Task ") {
+        ("feed-task", "", rest)
+    } else if let Some(rest) = line.strip_prefix("Freefall: ") {
+        ("feed-said", "", rest)
+    } else if let Some(rest) = line.strip_prefix("✓ ") {
+        ("feed-ok", "✓", rest)
+    } else if let Some(rest) = line.strip_prefix("✗ ") {
+        ("feed-fail", "✗", rest)
+    } else if let Some(rest) = line.strip_prefix("· ") {
+        ("feed-step", "›", rest)
+    } else {
+        ("feed-note", "", line)
+    };
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.add_css_class("feed-row");
+    row.add_css_class(kind);
+    if kind == "feed-task" {
+        // "running: title" -> the title, and its state as a small tag.
+        let (state, title) = text.split_once(": ").unwrap_or(("", text));
+        let l = label(title);
+        l.set_hexpand(true);
+        l.set_selectable(true);
+        row.append(&l);
+        if !state.is_empty() {
+            let tag = gtk::Label::new(Some(state));
+            tag.add_css_class("task-state");
+            tag.add_css_class(match state {
+                "done" => "done",
+                "failed" | "error" | "stopped" | "cancelled" => "failed",
+                _ => "running",
+            });
+            tag.set_valign(gtk::Align::Center);
+            row.append(&tag);
+        }
+        return row;
+    }
+    if !icon.is_empty() {
+        let i = gtk::Label::new(Some(icon));
+        i.add_css_class("feed-icon");
+        i.set_valign(gtk::Align::Start);
+        row.append(&i);
+    }
+    let l = label(text);
+    l.set_hexpand(true);
+    l.set_selectable(true);
+    row.append(&l);
+    row
 }
 
 fn modal(parent: &impl IsA<gtk::Window>, title: &str) -> (gtk::Window, gtk::Box) {
@@ -518,13 +650,30 @@ fn build_consent(parent: &gtk::ApplicationWindow, wayland: bool) -> gtk::Window 
 
 fn build_confirm(parent: &gtk::ApplicationWindow) -> Confirm {
     let (window, b) = modal(parent, "Freefall asks");
+    b.add_css_class("confirm-body");
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    icon.set_pixel_size(28);
+    icon.add_css_class("confirm-icon");
+    let title = label("Allow this action?");
+    title.add_css_class("confirm-title");
+    top.append(&icon);
+    top.append(&title);
+    b.append(&top);
+    b.append(&label(
+        "Freefall paused before a step that sends, deletes, pays or signs in. Nothing happens unless you allow it.",
+    ));
     let summary = label("");
+    summary.add_css_class("confirm-card");
     let countdown = label("");
     countdown.add_css_class("dim-label");
     b.append(&summary);
     b.append(&countdown);
-    let cancel = gtk::Button::with_label("Cancel");
-    let ok = gtk::Button::with_label("Allow");
+    let cancel = gtk::Button::with_label("Deny");
+    cancel.add_css_class("pill-button");
+    let ok = gtk::Button::with_label("Allow once");
+    ok.add_css_class("pill-button");
+    ok.add_css_class("suggested-action");
     ok.set_widget_name("ok");
     b.append(&button_row(&cancel, &ok));
     window.set_default_widget(Some(&cancel));
@@ -977,9 +1126,7 @@ impl App {
     }
 
     fn feed(&self, line: &str) {
-        let row = label(&crate::tray::redact(line));
-        row.set_selectable(true);
-        self.main.feed.append(&row);
+        self.main.feed.append(&feed_row(&crate::tray::redact(line)));
         let n = self.feed_len.get() + 1;
         if n > model::FEED_MAX {
             if let Some(first) = self.main.feed.row_at_index(0) {
@@ -1020,6 +1167,17 @@ impl App {
         let m = &self.main;
         let phase = s.phase();
         m.status.set_text(&model::status_line(&s));
+        let working = matches!(phase, crate::ui_state::Phase::Working);
+        if working && self.working_since.get().is_none() {
+            self.working_since.set(Some(std::time::Instant::now()));
+        } else if !working {
+            self.working_since.set(None);
+        }
+        m.live_box.set_visible(working);
+        m.spinner.set_spinning(working);
+        if let Some(t) = self.working_since.get() {
+            m.live.set_text(&format!("Working · {} s", t.elapsed().as_secs()));
+        }
         let [r, g, b] = model::tray_state(phase).rgb();
         m.dot
             .set_markup(&format!("<span foreground=\"#{r:02x}{g:02x}{b:02x}\">●</span>"));
@@ -1044,6 +1202,7 @@ impl App {
         let private_scope = matches!(*self.scope.borrow(), Scope::Private(_));
         m.scope.set_selected(u32::from(private_scope));
         m.apps_row.set_visible(private_scope);
+        m.level.set_visible(s.ptt_held || s.live);
         if s.ptt_held || s.live {
             m.ptt.add_css_class("suggested-action");
         } else {

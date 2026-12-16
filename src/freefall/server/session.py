@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..macros import Macros
 from ..task_examples import shared as shared_task_examples
 from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
@@ -709,6 +710,11 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             training=self.training,
+            macros=(
+                Macros.in_data_dir(cfg.data_dir)
+                if planning and getattr(cfg, "macros", False) and getattr(cfg, "data_dir", "") and not warm_only
+                else None
+            ),
             task_examples=(
                 shared_task_examples(cfg.data_dir, cfg.task_examples_min)
                 if planning and getattr(cfg, "task_examples", False) and getattr(cfg, "data_dir", "")
@@ -734,6 +740,7 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        b.macro_scope = f"{self.mode}:{self.target_app or 'screen'}:{resolve_platform(self.platform)}"
         if planning and not self.local and self.mode == "background":
             platform = resolve_platform(self.platform)
             if platform == "macos":

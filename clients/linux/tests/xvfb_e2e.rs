@@ -12,9 +12,12 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
+use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CaptureScope, ProcessProbe, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
@@ -22,10 +25,14 @@ use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
 use freefall_linux::atspi_dbus::DbusSource;
 use freefall_linux::ax::AtspiAx;
-use freefall_linux::monitor::ChannelMonitor;
+use freefall_linux::monitor::{ChannelMonitor, Signal};
 use freefall_linux::proc::ProcProbe;
 use freefall_linux::x11::{X11, X11Capture, XTestInput, start_monitor};
 use serde_json::Value;
+
+/// The tests share one Xvfb: one at a time, so XTest input of one never
+/// lands in the middle of another's checks.
+static XVFB: Mutex<()> = Mutex::new(());
 
 fn enabled() -> bool {
     if std::env::var("FREEFALL_LINUX_E2E").as_deref() == Ok("1") {
@@ -68,6 +75,7 @@ fn xvfb_end_to_end() {
     if !enabled() {
         return;
     }
+    let _one = XVFB.lock().unwrap_or_else(|p| p.into_inner());
     let target = binding("FREEFALL_FIXTURE_STATUS");
     let other = binding("FREEFALL_OTHER_STATUS");
 
@@ -223,6 +231,7 @@ fn xvfb_end_to_end() {
             private: Some("freefall-fixture".into()),
             fake: false,
             seconds: 20,
+            ..Args::default()
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();
@@ -236,4 +245,227 @@ fn xvfb_end_to_end() {
         assert!(out[0].starts_with("session "), "{out:?}");
         assert!(!out.iter().any(|l| l.contains("timed out")), "{out:?}");
     }
+}
+
+/// Drive mode through XTest on Xvfb: what the agent holds is tracked, left
+/// out of the modifier check and let go of; Private mode refuses a click on
+/// another app's window before anything is sent; the agent's own keys never
+/// start push-to-talk.
+#[test]
+fn xvfb_drive() {
+    if !enabled() {
+        return;
+    }
+    let _one = XVFB.lock().unwrap_or_else(|p| p.into_inner());
+    let target = binding("FREEFALL_FIXTURE_STATUS");
+    let other = binding("FREEFALL_OTHER_STATUS");
+    let x = X11::connect().unwrap();
+    let (ptt_tx, ptt_rx) = channel();
+    start_monitor(ptt_tx).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let mut xtest = XTestInput::new(X11::connect().unwrap()).unwrap();
+    const CTRL: u32 = 0xffe3;
+    const A: u32 = 0x61;
+
+    // 1. hold control, then press a: the agent's own ctrl does not count as
+    //    the user's; release_all lets go of it.
+    xtest
+        .post(&[PlannedEvent::KeyDown { key: "control".into() }], Mode::Drive, None)
+        .unwrap();
+    assert!(x.keysym_down(CTRL).unwrap(), "ctrl is down on the server");
+    assert_eq!(xtest.held(), ["control"]);
+    let press_a = [
+        PlannedEvent::KeyDown { key: "a".into() },
+        PlannedEvent::KeyUp { key: "a".into() },
+    ];
+    xtest.post(&press_a, Mode::Drive, None).unwrap();
+    assert!(!x.keysym_down(A).unwrap(), "a went up again");
+    assert_eq!(xtest.held(), ["control"]);
+    assert_eq!(xtest.release_all().unwrap(), ["control"]);
+    assert!(!x.keysym_down(CTRL).unwrap(), "ctrl let go");
+    assert!(xtest.held().is_empty());
+    assert_eq!(xtest.release_all().unwrap(), Vec::<String>::new(), "nothing left");
+
+    // The agent's Ctrl+Space (XTest) never starts push-to-talk.
+    let chord = [
+        PlannedEvent::KeyDown { key: "ctrl".into() },
+        PlannedEvent::KeyDown { key: "space".into() },
+        PlannedEvent::KeyUp { key: "space".into() },
+        PlannedEvent::KeyUp { key: "ctrl".into() },
+    ];
+    xtest.post(&chord, Mode::Drive, None).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let signals: Vec<Signal> = ptt_rx.try_iter().collect();
+    assert!(
+        signals.iter().any(|s| matches!(s, Signal::User(_))),
+        "the monitor saw the keys"
+    );
+    assert!(
+        !signals.iter().any(|s| matches!(s, Signal::PttDown | Signal::PttUp)),
+        "XTest keys never trigger push-to-talk: {signals:?}"
+    );
+
+    // 2. hold mouse, move, let go: the button goes back up where it went down.
+    let empty = (1200.0, 700.0);
+    let held_drag = [
+        PlannedEvent::MouseMove { x: empty.0, y: empty.1 },
+        PlannedEvent::MouseDown { button: Button::Left },
+    ];
+    xtest.post(&held_drag, Mode::Drive, None).unwrap();
+    assert!(x.button_down(1).unwrap(), "left button held");
+    assert_eq!(xtest.held(), ["mouse_left"]);
+    xtest
+        .post(&[PlannedEvent::MouseMove { x: 1100.0, y: 650.0 }], Mode::Drive, None)
+        .unwrap();
+    assert_eq!(x.pointer().unwrap(), (1100, 650));
+    assert_eq!(xtest.let_go().unwrap(), ["mouse_left"]);
+    assert!(!x.button_down(1).unwrap(), "left button let go");
+    assert_eq!(x.pointer().unwrap(), (1200, 700), "released where it went down");
+    assert!(xtest.held().is_empty());
+
+    // 3. Private + Drive: a click on the other app's window is refused before
+    //    anything is sent; a move onto the target's own window goes out.
+    let windows = X11Capture::new(X11::connect().unwrap(), None).unwrap().windows();
+    let rect = |owner| {
+        windows
+            .iter()
+            .find(|w| w.owner == owner && w.on_screen)
+            .unwrap_or_else(|| panic!("window of {owner:?} listed: {windows:?}"))
+            .rect
+    };
+    let (t, o) = (rect(target), rect(other));
+    // Inside the other window, and also inside the target's rect where they
+    // overlap: the other app is stacked over it there.
+    let on_other = (o[0] + 10.0, o[1] + 10.0);
+    assert_eq!(x.owner_at(on_other.0, on_other.1, &ProcProbe), Some(other));
+    let on_target = (t[0] + 10.0, t[1] + 10.0);
+    assert_eq!(x.owner_at(on_target.0, on_target.1, &ProcProbe), Some(target));
+    assert_eq!(
+        x.owner_at(1200.0, 700.0, &ProcProbe),
+        None,
+        "the bare root has no owner"
+    );
+    let before = x.pointer().unwrap();
+    let click = [
+        PlannedEvent::MouseMove {
+            x: on_other.0,
+            y: on_other.1,
+        },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    assert_eq!(
+        xtest.post(&click, Mode::Drive, Some(target)),
+        Err("off_target_window".into())
+    );
+    assert_eq!(x.pointer().unwrap(), before, "nothing was sent");
+    assert_eq!(
+        status("FREEFALL_OTHER_STATUS")["pressed"],
+        0,
+        "the other app was not touched"
+    );
+    xtest
+        .post(
+            &[PlannedEvent::MouseMove {
+                x: on_target.0,
+                y: on_target.1,
+            }],
+            Mode::Drive,
+            Some(target),
+        )
+        .unwrap();
+    assert_eq!(x.pointer().unwrap(), (on_target.0 as i16, on_target.1 as i16));
+    // Keys need the target in front.
+    let keys_ok = x.active_window_owner(&ProcProbe) == Some(target);
+    let typed = xtest.post(&press_a, Mode::Drive, Some(target));
+    if keys_ok {
+        assert!(typed.is_ok(), "{typed:?}");
+    } else {
+        assert_eq!(typed, Err("off_target_window: the target app is not in front".into()));
+    }
+
+    // 4. Drop lets go of what is still held.
+    xtest
+        .post(&[PlannedEvent::KeyDown { key: "shift".into() }], Mode::Drive, None)
+        .unwrap();
+    assert!(x.keysym_down(0xffe1).unwrap());
+    drop(xtest);
+    assert!(!x.keysym_down(0xffe1).unwrap(), "drop let go of shift");
+    // Leave the pointer on the bare root, off both fixtures.
+    XTestInput::new(X11::connect().unwrap())
+        .unwrap()
+        .post(&[PlannedEvent::MouseMove { x: 1200.0, y: 700.0 }], Mode::Drive, None)
+        .unwrap();
+}
+
+/// Private mode never shows another app's pixels, even while the pointer
+/// makes the target repaint parts of itself (hover). Each round redirects
+/// the target afresh, so its new pixmap is seeded from the screen with the
+/// red window that overlaps it; only the target's own drawing may count.
+#[test]
+fn xvfb_private_hover_never_leaks() {
+    if !enabled() {
+        return;
+    }
+    let _one = XVFB.lock().unwrap_or_else(|p| p.into_inner());
+    let target = binding("FREEFALL_FIXTURE_STATUS");
+    let other = binding("FREEFALL_OTHER_STATUS");
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let listed = X11Capture::new(X11::connect().unwrap(), None).unwrap().windows();
+    let rect = |owner| listed.iter().find(|w| w.owner == owner && w.on_screen).unwrap().rect;
+    let (t, o) = (rect(target), rect(other));
+    // Over the target's widgets (entries, button), over the overlap (the
+    // other app is on top there) and back: every move repaints something.
+    let mut path = Vec::new();
+    for i in 0..12 {
+        let f = i as f64 / 11.0;
+        path.push((t[0] + 20.0 + f * (t[2] - 40.0), t[1] + 20.0 + f * (t[3] - 40.0)));
+        path.push((o[0] + 10.0 + f * 40.0, o[1] + 10.0 + f * 40.0));
+    }
+    let rounds: usize = std::env::var("FREEFALL_HOVER_ROUNDS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(20);
+    let mut xtest = XTestInput::new(X11::connect().unwrap()).unwrap();
+    let (mut frames, mut red) = (0, 0);
+    for round in 0..rounds {
+        // Start over the target, so it is hovered while it is redirected.
+        let (sx, sy) = path[(round * 2) % path.len()];
+        xtest
+            .post(&[PlannedEvent::MouseMove { x: sx, y: sy }], Mode::Drive, None)
+            .unwrap();
+        let mut private = X11Capture::new(X11::connect().unwrap(), Some(target)).unwrap();
+        for (step, (px, py)) in path.iter().enumerate() {
+            let windows = private.windows();
+            if let Ok(plan) = plan_capture(&scope, bounds_of(&private), &windows)
+                && let Ok((canvas, owner)) = private.grab_canvas(1, &plan)
+            {
+                assert_eq!(owner, Some(target));
+                frames += 1;
+                let n = canvas.rgb.chunks(3).filter(|p| is_red(p)).count();
+                if n > 0 {
+                    red += 1;
+                    eprintln!("round {round} step {step}: {n} red pixels in a Private frame");
+                }
+            }
+            xtest
+                .post(&[PlannedEvent::MouseMove { x: *px, y: *py }], Mode::Drive, None)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    eprintln!("private hover: {frames} frames over {rounds} rounds, {red} with red");
+    assert!(frames > 0, "the target was painted at least once");
+    assert_eq!(red, 0, "another app's pixels showed in a Private frame");
+    xtest
+        .post(&[PlannedEvent::MouseMove { x: 1200.0, y: 700.0 }], Mode::Drive, None)
+        .unwrap();
+}
+
+fn bounds_of(c: &X11Capture) -> [f64; 4] {
+    c.display_bounds(1).unwrap()
 }

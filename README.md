@@ -29,55 +29,103 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 What this fork adds on top of upstream Freefall 0.2.0:
 
-- **The brain runs on Linux.** `freefall doctor` checks the session (Wayland or X11), D-Bus, PipeWire, the desktop
-  portal, AT-SPI and the `freefall-linux` client; the brain captures by itself on X11 and points to the client on
-  Wayland instead of failing on macOS-only modules.
-- **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates shared-memory
-  buffers, which COSMIC and other compositors need.
-- **Faster reactions.** After every action the client sends the new screen as soon as PipeWire reports a redraw and
-  the screen has been still for 120 ms (X11 and Windows: after 200 ms), instead of once a second. When the client
-  names the target element (AT-SPI, for example `button "Apply"`), the safety check judges it from that text without
-  the screenshot, about 15 times faster on a local vision model. Send, delete, pay and credential targets still always
-  ask. `risk_image = "always"` in the config restores the screenshot for every check.
+- **A native Linux app.** A compact GTK4 window with a red STOP button, push-to-talk, a mode switch, a Private-app
+  picker and an activity feed. It also has a tray icon (StatusNotifierItem, for COSMIC, KDE, GNOME with
+  AppIndicator and Waybar), settings, and a first-run check of your desktop. The app starts and stops its own brain.
+  Provider keys are kept in your desktop keyring (Secret Service), never in a settings file.
+- **Drive mode on Linux.** The agent uses the real mouse and keyboard only after you agree in a consent dialog, or
+  pass `--allow-drive` on the command line.
+  - Wayland goes through the RemoteDesktop portal. After the first approval a restore token means full-screen
+    sessions skip the picker.
+  - X11 uses XTest.
+  - In Private mode every click is checked against the chosen app's window.
+  - Held keys and buttons are released on stop, takeover, error, revoke and exit.
+- **Push-to-talk.** Hold Ctrl+Space (configurable) or the mic button and speak. The microphone stream exists only
+  while you hold the key, and a recording stops at 120 s. Stopping with Esc or STOP drops a half-finished sentence
+  instead of acting on it.
+- **Shortcuts for any desktop.** `freefall-linux --stop`, `--toggle`, `--ptt-toggle`, `--ptt-start` and `--ptt-stop`
+  reach the running app over D-Bus. Bind them in COSMIC, GNOME, KDE or Hyprland.
+- **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates
+  shared-memory buffers, which COSMIC and other compositors need.
+- **Faster reactions.**
+  - After every action the client sends the new screen once PipeWire reports a redraw and the screen has been still
+    for 120 ms (X11 and Windows: after 200 ms), instead of once a second.
+  - When the client names the target element (AT-SPI, for example `button "Apply"`), the safety check judges that
+    text without the screenshot. On a local vision model that is about 15 times faster.
+  - Send, delete, pay and credential targets still always ask. `risk_image = "always"` brings the screenshot back for
+    every check.
+- **Private mode fix (X11).** A window now counts as drawn only after the app itself repainted all of it. Before, the
+  server's first damage report counted, and a Private frame could briefly show another app that overlapped the
+  window.
 
-### What works on Linux today
+### What works on Linux
 
 | | Wayland | X11 |
 | --- | --- | --- |
-| Full-screen capture | ScreenCast portal + PipeWire (you confirm a dialog) | yes |
-| One app only (Private mode) | portal window source | yes (Composite) |
+| Full-screen capture | ScreenCast portal + PipeWire (you confirm once) | yes |
+| One app only (Private mode) | portal window source (picked every time) | yes (Composite + Damage) |
 | Act inside one app (Background mode) | AT-SPI | AT-SPI |
-| Element names for safety checks | AT-SPI | AT-SPI |
-| Real mouse and keyboard (Drive mode) | blocked in this release | blocked in this release |
-| Stop | stop shortcut through the GlobalShortcuts portal | Esc twice |
-| Voice, tray, GUI | not yet | not yet |
+| Real mouse and keyboard (Drive mode) | RemoteDesktop portal, after consent | XTest, after consent |
+| Stop | Super+Esc via the GlobalShortcuts portal, the STOP button, `freefall-linux --stop`; evdev fallback if you are in the `input` group | Esc twice, STOP, `--stop` |
+| Push-to-talk | Ctrl+Space via GlobalShortcuts, mic button, `--ptt-toggle` | Ctrl+Space, mic button, `--ptt-toggle` |
+| Tray, GUI, keyring | yes | yes |
+
+Some compositors, COSMIC among them, have no GlobalShortcuts portal yet. There, bind `freefall-linux --stop` and
+`freefall-linux --ptt-toggle` to keys in your desktop settings. You can also add yourself to the `input` group for
+the evdev fallback (log out and in again afterwards).
 
 Dry run is the default: Freefall shows what it would do and clicks nothing.
 
+**Pre-authorized purchases.** Say or type the shop and a price cap with the task, for example "Kauf das Ladekabel
+bei Amazon, bis 20 €" or "buy a USB-C cable on amazon.com under $25". The one pay or checkout confirmation of that
+task then passes on its own if the browser is on that shop and the price shown on the button or order total is at
+most the cap, in the same currency. You still see "Kaufe … für 17,99 € bei www.amazon.de — 5 s zum Abbrechen" first;
+Esc twice, Super+Esc or STOP in those 5 seconds cancels the purchase. This needs Private mode with your browser as
+the target app: the page address comes from the browser's own accessibility data, so without it Freefall asks as
+usual. Known shops include Amazon, eBay, Otto, MediaMarkt, Saturn and Zalando; for others type the domain. A global
+ceiling (Settings > Safety > Pre-authorized purchases, default 25 in the shop's currency, `preauth_max` in the
+config, 0 turns it off) caps every such purchase: a price above it always asks, even if the task named more.
+
 ### Install on Linux
 
-Download `Freefall-linux-x86_64.AppImage` and `SHA256SUMS` from the
-[releases page](https://github.com/dalu951/freefall-linux/releases), then:
+The one-line installer downloads the AppImage and `SHA256SUMS` from the latest release and checks the checksum. It
+then installs into `~/.local` (no sudo):
 
 ```bash
-sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Freefall-linux-x86_64.AppImage
-./Freefall-linux-x86_64.AppImage --text "open the Downloads folder"
+curl -fsSL -o install-linux.sh https://raw.githubusercontent.com/dalu951/freefall-linux/main/clients/linux/packaging/install-linux.sh
+less install-linux.sh   # read it first
+bash install-linux.sh
 ```
 
-The AppImage starts its bundled brain on `127.0.0.1:8765` when none is running. From source:
+You can also download from the [releases page](https://github.com/dalu951/freefall-linux/releases):
+
+- **AppImage:** check it with `sha256sum --check --ignore-missing SHA256SUMS`, then
+  `chmod +x Freefall-linux-x86_64.AppImage` and start it.
+- **Debian, Ubuntu or Pop!_OS:** `sudo apt install ./Freefall-linux-amd64.deb`. It installs `freefall-linux` and
+  `freefall` into `/usr/bin`.
+
+Started without arguments, the app opens its window and runs its bundled brain on `127.0.0.1:8765`. If a brain
+already runs there, it uses that one. From source:
 
 ```bash
 git clone https://github.com/dalu951/freefall-linux
 cd freefall-linux
 make venv
+make linux-gui        # needs libgtk-4-dev and libpipewire-0.3-dev
 .venv/bin/freefall doctor
 ```
 
 ### Use your own OpenAI-compatible server
 
-Any server with an OpenAI-compatible API (vLLM, SGLang, LM Studio, a gateway in your network) works. Put the
-address in `~/.config/freefall/config.toml` and the key in `OPENAI_COMPATIBLE_API_KEY`; never commit either:
+Any server with an OpenAI-compatible API works: vLLM, SGLang, LM Studio, or a gateway in your network. In the app,
+open Settings and fill in:
+
+- **Models:** `openai-compatible:<model-name>`
+- **Base URL:** your server's address
+- **Key:** stored in the keyring
+
+From the command line, put the address in `~/.config/freefall/config.toml` and the key in
+`OPENAI_COMPATIBLE_API_KEY`. Never commit either:
 
 ```toml
 provider = "openai-compatible:<model-name>"
@@ -86,6 +134,60 @@ decider = "structured:openai-compatible:<model-name>"
 [base_urls]
 openai-compatible = "https://<your-server>/v1"
 ```
+
+### Local speech and decider options
+
+**Cohere Transcribe 2 on an NVIDIA GPU.** Two on-device speech models run through PyTorch and
+transformers: `cohere:transcribe-2-nano` (about 450M parameters, 0.9 GB download) and
+`cohere:transcribe-2` (2B, 4.3 GB). Both are Apache-2.0 and need no token. They need the
+`cohere-stt` extra, which no package ships because it is several GB:
+
+```bash
+pip install -e '.[cohere-stt]'
+freefall speech-model install cohere:transcribe-2-nano   # or cohere:transcribe-2
+```
+
+When you set no `stt` (no `--stt`, no `FREEFALL_STT`, no `stt =` in a config file), `freefall serve`
+picks the engine at start from the GPU's *free* memory, since a local LLM may share the card:
+
+| Free VRAM | Engine |
+|---|---|
+| 8 GB or more, `cohere:transcribe-2` downloaded | `cohere:transcribe-2` |
+| 2 GB or more, `cohere:transcribe-2-nano` downloaded | `cohere:transcribe-2-nano` |
+| less, no CUDA, extra missing or no Cohere model | `parakeet:v3` when it is downloaded, else the usual default |
+
+A downloaded model wins over a bigger one that is not: with only Nano on disk, Nano is used and
+the log says that the 2B model would fit. The brain prints its choice and the reason
+(`note: speech-to-text ...`), and `freefall doctor` shows it under "Speech-to-text engine". An
+explicit `stt` always wins. Without CUDA a Cohere model still runs on the CPU, more slowly.
+
+German push-to-talk benchmark (100 FLEURS de_de test sentences, batch size 1, RTX 4070 Ti SUPER
+16 GB; CPU numbers are from a loaded host with 2 threads and are upper bounds):
+
+| Engine | Device | WER | 4 s clip to text (median) | Peak VRAM |
+|---|---|---|---|---|
+| `parakeet:v3` (int8) | CPU | 6.77 % | 0.40 s | 0 |
+| `cohere:transcribe-2-nano` | GPU bf16 | 4.94 % | 0.13 s | 1.1 GB |
+| `cohere:transcribe-2` | GPU bf16 | 3.21 % | 0.18 s | 4.3 GB |
+| `cohere:transcribe-2-nano` | CPU fp32 | 5.67 % (30 clips; Parakeet 8.02 % on the same) | 0.58 s | 0 |
+
+Partial transcripts re-decode the growing buffer once a second; Nano on the GPU needs at most
+0.32 s for 8 s of speech.
+
+**Laya decider (experimental).** `laya:<decider>` answers only "was that addressed to the
+assistant?" on this computer with [Laya](https://huggingface.co/convaiinnovations/laya) (pinned
+revision) and sends every other question, risk included, to the decider after the colon. If Laya
+is missing or fails, that decider answers instead. Install the `laya` extra and set, for example:
+
+```toml
+decider = "laya:structured:openai-compatible:<model-name>"   # or "laya:local"
+```
+
+On a small hand-labelled German and English set (28 utterances), Laya scored AUC 0.96 and 82 %
+accuracy against 64 % for the offline heuristic, at about 20 ms per call on the GPU (0.4 s on a
+CPU). It missed most irreversible actions when asked about risk, which is why risk never goes to
+it. The set is small and the prompt was tuned on it: check it on your own speech before relying
+on it.
 
 ## Install
 
@@ -516,6 +618,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
+- **Pre-authorize one purchase if you like.** A task such as "Kauf das Ladekabel bei Amazon, bis 20 €" names a shop and a price cap in your own words; Freefall reads them with fixed rules (never from the screen or a model) when the task starts. The one checkout press of that task then runs after a 5-second notice you can cancel, but only if the browser's own page address is that shop (no lookalike or `amazon.de.evil.com`) and the visible price is at most the lower of your cap and the global ceiling `preauth_max` (default 25, in the same currency; a cloned repo's `freefall.toml` cannot raise it, 0 turns the feature off). Anything else still asks: a second purchase, a higher or missing price, an unknown page, subscriptions, deleting, sending, credentials, TAN or 2FA prompts. The grant ends with the task, a stop or a takeover, the Careful risk level turns it off, and each grant and use is written to the log (shop, domain and amounts only).
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.

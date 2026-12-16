@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Launcher};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -32,6 +32,10 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Declare `live`: the client streams push-to-talk audio. Off by default.
+    pub live: bool,
+    /// Declare `voice.out` and queue the agent's voice for playback. Off by default.
+    pub voice_out: bool,
 }
 
 impl ClientConfig {
@@ -43,6 +47,8 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            live: false,
+            voice_out: false,
         }
     }
 }
@@ -52,6 +58,11 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// Agent voice frames kept for playback; the oldest go first, so a stalled
+/// player never grows memory or lags further behind.
+pub const VOICE_OUT_QUEUE: usize = 64;
+/// The longest a held confirmation waits, whatever countdown the brain sends.
+const MAX_CONFIRM_WAIT: Duration = Duration::from_secs(120);
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
@@ -73,6 +84,16 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    launcher: Option<Box<dyn Launcher>>,
+    /// A confirmation held for the user (`ConfirmPolicy::Ask`) and when it expires.
+    pending_confirm: Option<(ConfirmRequest, Instant)>,
+    /// From session.created: speech-to-text runs locally, Live is refused.
+    pub voice_local: bool,
+    live: bool,
+    audio_seq: u32,
+    voice_out: VecDeque<Vec<u8>>,
+    /// The last client.state sent (pointer and frontmost app for a revoke).
+    last_state: Option<ClientState>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -100,6 +121,13 @@ impl<T: Transport> Client<T> {
             in_flight: Vec::new(),
             stopped: false,
             monitor: None,
+            launcher: None,
+            pending_confirm: None,
+            voice_local: false,
+            live: false,
+            audio_seq: 0,
+            voice_out: VecDeque::new(),
+            last_state: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -139,6 +167,12 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.cfg.live {
+            capabilities.push(CAP_LIVE.to_string());
+        }
+        if self.cfg.voice_out {
+            capabilities.push(CAP_VOICE_OUT.to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -147,6 +181,11 @@ impl<T: Transport> Client<T> {
         {
             displays[..=index].rotate_right(1);
         }
+        let capture = Some(if target_app.is_some() {
+            CaptureKind::App
+        } else {
+            CaptureKind::Screen
+        });
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays,
@@ -161,6 +200,9 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            capture,
+            confirmations: None,
+            app_notes: None,
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -270,10 +312,16 @@ impl<T: Transport> Client<T> {
         )
     }
 
-    /// Receive and handle at most one message.
+    /// Receive and handle at most one message. A held confirmation whose
+    /// time ran out is denied first.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.expire_confirm()?;
         let text = match self.t.recv(timeout)? {
-            None | Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            None => return Ok(None),
+            Some(Incoming::Binary(b)) => {
+                self.on_binary(&b);
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -284,7 +332,10 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                self.session = Some(c.session.clone());
+                self.voice_local = c.voice_local == Some(true);
+            }
             BrainEvent::Label(l) => self.labels.push(l.label.clone()),
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
@@ -317,6 +368,17 @@ impl<T: Transport> Client<T> {
                 if acted {
                     self.capture_after_action(serial_before)?;
                 }
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // One question at a time: a newer request replaces (denies) the older.
+                self.deny_pending_confirm("superseded")?;
+                let wait = if r.countdown_s.is_finite() && r.countdown_s > 0.0 {
+                    Duration::from_secs_f64(r.countdown_s).min(MAX_CONFIRM_WAIT)
+                } else {
+                    Duration::ZERO
+                };
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.pending_confirm = Some((r.clone(), Instant::now() + wait));
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -352,7 +414,18 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(l) if !l.on => {
+                self.live = false;
+                self.voice_out.clear();
+            }
+            BrainEvent::LiveState(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::SafetyStarted(_)
+            | BrainEvent::SafetyFinished(_)
+            | BrainEvent::InkDraw(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -524,9 +597,10 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; acting goes
+    /// through the launcher, and a client without one says so instead of
+    /// acknowledging it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -536,7 +610,14 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let mode = self.cfg.mode;
+        match self.launcher.as_mut() {
+            Some(l) => {
+                l.open(name, mode)?;
+                Ok(json!({ "via": "workspace" }))
+            }
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -622,7 +703,228 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
+        if d == Decision::KillAll {
+            self.end_after_stop()?;
+        }
         Ok(d)
+    }
+
+    /// Stop everything as Esc twice does (a stop button or shortcut): the
+    /// session refuses every later command, held input is let go, in-flight
+    /// commands are NACKed, a held confirmation is denied and Live ends.
+    /// Returns what was released.
+    pub fn stop(&mut self) -> Result<Vec<String>, String> {
+        self.stopped = true;
+        self.arbiter.kill.trigger("stop");
+        let released = self.release_input();
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids: self.in_flight.clone(),
+            released: released.clone(),
+        };
+        self.send(ev::INPUT_NACK, &nack)?;
+        self.end_after_stop()?;
+        Ok(released)
+    }
+
+    fn end_after_stop(&mut self) -> Result<(), String> {
+        self.deny_pending_confirm("stopped")?;
+        if self.live {
+            self.stop_live()?;
+        }
+        Ok(())
+    }
+
+    /// Take back drive consent: let go of everything the agent holds, drop
+    /// to dry-run (every later acting command is refused) and tell the brain
+    /// with `client.state` (`drive_consent: false`). A held confirmation is
+    /// denied. Returns what was released.
+    pub fn revoke_drive_consent(&mut self) -> Result<Vec<String>, String> {
+        // Release while still in the acting mode: dry-run releases nothing.
+        let released = self.release_input();
+        self.cfg.drive_consent = false;
+        self.cfg.mode = Mode::DryRun;
+        self.deny_pending_confirm("drive consent revoked")?;
+        let (pointer, frontmost_app) = match &self.last_state {
+            Some(s) => (s.pointer, s.frontmost_app.clone()),
+            None => (Point { x: 0.0, y: 0.0 }, None),
+        };
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app,
+            pointer,
+            drive_consent: Some(false),
+            ax_focus: None,
+        };
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.last_state = Some(state);
+        Ok(released)
+    }
+
+    /// The opener for `open "name"` in acting modes.
+    pub fn set_launcher(&mut self, launcher: Box<dyn Launcher>) {
+        self.launcher = Some(launcher);
+    }
+
+    // -------------------------------------------------------------- confirmations
+
+    /// The confirmation held for the user (`ConfirmPolicy::Ask`), if any.
+    pub fn pending_confirm(&self) -> Option<&ConfirmRequest> {
+        self.pending_confirm.as_ref().map(|(r, _)| r)
+    }
+
+    /// Answer the held confirmation. A stopped session always denies; an
+    /// unknown id or one whose time ran out (denied then) is an error.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        if self.expire_confirm()? {
+            return Err("confirmation timed out".into());
+        }
+        match &self.pending_confirm {
+            Some((r, _)) if r.confirm_id == confirm_id => {}
+            _ => return Err(format!("no pending confirmation {confirm_id}")),
+        }
+        self.pending_confirm = None;
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {approved:?}: answered"));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Deny the held confirmation if its time ran out; true when it did.
+    pub fn expire_confirm(&mut self) -> Result<bool, String> {
+        match &self.pending_confirm {
+            Some((_, deadline)) if Instant::now() >= *deadline => {
+                self.deny_pending_confirm("timed out")?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn deny_pending_confirm(&mut self, why: &str) -> Result<(), String> {
+        let Some((r, _)) = self.pending_confirm.take() else {
+            return Ok(());
+        };
+        self.log.push(format!("confirm false: {why}"));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id,
+                approved: false,
+            },
+        )
+    }
+
+    // -------------------------------------------------------------- voice and Live
+
+    /// One push-to-talk chunk (PCM16 24 kHz mono) as an `audio_in` frame.
+    /// Call it only while the user holds the talk key (no hot mic).
+    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// `input.audio.end` (data exactly `{}`): the user let go of the talk key.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// `live.start`. Refused when the brain runs speech-to-text locally
+    /// (`voice_local`) or the session is stopped. `speak` asks for the
+    /// agent's voice, and only takes effect with `voice_out` on.
+    pub fn start_live(&mut self, speak: bool) -> Result<(), String> {
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
+        if self.voice_local {
+            return Err("live is refused: speech-to-text runs locally".into());
+        }
+        let start = LiveStart {
+            provider: None,
+            speak: (speak && self.cfg.voice_out).then_some(true),
+        };
+        self.send(ev::LIVE_START, &start)?;
+        self.live = true;
+        Ok(())
+    }
+
+    /// `live.stop` (data `{}`); drops agent voice not played yet.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.live = false;
+        self.voice_out.clear();
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Whether this client started Live and has not stopped it (or heard it end).
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
+    /// The agent voice received since the last call: PCM16 24 kHz mono
+    /// payloads in order (at most `VOICE_OUT_QUEUE`).
+    pub fn drain_voice_out(&mut self) -> Vec<Vec<u8>> {
+        self.voice_out.drain(..).collect()
+    }
+
+    fn on_binary(&mut self, frame: &[u8]) {
+        match media::decode(frame) {
+            Ok((MediaKind::VoiceOut, _, _, pcm)) if self.cfg.voice_out && !self.stopped => {
+                self.voice_out.push_back(pcm.to_vec());
+                while self.voice_out.len() > VOICE_OUT_QUEUE {
+                    self.voice_out.pop_front();
+                }
+            }
+            Ok((kind, _, _, _)) => self.log.push(format!("ignored media frame {kind:?}")),
+            Err(e) => self.log.push(format!("bad media frame: {e}")),
+        }
+    }
+
+    // -------------------------------------------------------------- tasks and companion
+
+    pub fn activate_task(&mut self, task_id: Value) -> Result<(), String> {
+        self.send(ev::TASK_ACTIVATE, &TaskAction { task_id })
+    }
+
+    pub fn dismiss_task(&mut self, task_id: Value) -> Result<(), String> {
+        self.send(ev::TASK_DISMISS, &TaskAction { task_id })
+    }
+
+    pub fn finish_task(&mut self, task_id: Value) -> Result<(), String> {
+        self.send(ev::TASK_FINISH, &TaskAction { task_id })
+    }
+
+    /// `memory.set`: local memory as planner context (at most 2000
+    /// characters); empty clears it.
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(format!("memory is longer than {MAX_TEXT_CHARS} characters"));
+        }
+        self.send(ev::MEMORY_SET, &MemorySet { text: text.to_string() })
+    }
+
+    /// `answer.insert`: the brain types `text` into the focused field through
+    /// its safety gate, as commands this session still checks.
+    pub fn insert_answer(&mut self, text: &str) -> Result<(), String> {
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
+        let n = text.chars().count();
+        if text.trim().is_empty() || n > MAX_TEXT_CHARS {
+            return Err(format!("an answer has 1 to {MAX_TEXT_CHARS} characters"));
+        }
+        self.send(ev::ANSWER_INSERT, &AnswerInsert { text: text.to_string() })
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -633,13 +935,34 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
+        self.send_state_full(held, pointer, frontmost, None)
+    }
+
+    /// [`Client::send_state`] with the focused element. In Private mode the
+    /// focus is sent only while the target is frontmost (never another app's).
+    pub fn send_state_full(
+        &mut self,
+        held: Vec<String>,
+        pointer: Point,
+        frontmost: Option<TargetBinding>,
+        ax_focus: Option<AxFocus>,
+    ) -> Result<(), String> {
+        let frontmost_app = privacy::frontmost_for_wire(frontmost, &self.cfg.scope);
+        let private = matches!(self.cfg.scope, CaptureScope::Private { .. });
         let state = ClientState {
             held,
-            frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
+            ax_focus: if private && frontmost_app.is_none() {
+                None
+            } else {
+                ax_focus
+            },
+            frontmost_app,
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         };
-        self.send(ev::CLIENT_STATE, &state)
+        self.send(ev::CLIENT_STATE, &state)?;
+        self.last_state = Some(state);
+        Ok(())
     }
 }
 

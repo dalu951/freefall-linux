@@ -6,6 +6,7 @@
 //! the keysym itself.
 
 use freefall_client_core::lines::Button;
+use freefall_client_core::plan::Held;
 
 const NAMED: &[(&str, u32)] = &[
     // The brain names keys the macOS way: "delete" is backspace.
@@ -52,6 +53,24 @@ pub const ESCAPE: u32 = 0xff1b;
 
 /// Modifier keysyms: drive input must not start while the user holds one.
 pub const MODIFIERS: [u32; 8] = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec];
+
+/// The keysym of a key name when it is a modifier (Shift, Ctrl, Alt, Super,
+/// either side), so the "user holds a modifier" check can tell the agent's
+/// own `hold control` apart from the user's.
+pub fn modifier_keysym(key: &str) -> Option<u32> {
+    keysym(key).ok().filter(|sym| MODIFIERS.contains(sym))
+}
+
+/// The modifier keysyms of the keys the agent holds, each once.
+pub fn held_modifier_keysyms(held: &Held) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for sym in held.keys().iter().filter_map(|k| modifier_keysym(k)) {
+        if !out.contains(&sym) {
+            out.push(sym);
+        }
+    }
+    out
+}
 
 /// A keysym for one character: Latin-1 maps to itself, the rest of Unicode
 /// to 0x0100_0000 + code point (the X convention).
@@ -136,5 +155,27 @@ mod tests {
         assert_eq!(x_button(Button::Right), 3);
         assert_eq!(evdev_button(Button::Left), 0x110);
         assert!(MODIFIERS.contains(&keysym("ctrl").unwrap()));
+    }
+
+    #[test]
+    fn modifier_keysyms_of_held_keys() {
+        use freefall_client_core::plan::PlannedEvent;
+        assert_eq!(modifier_keysym("Control"), Some(0xffe3));
+        assert_eq!(modifier_keysym("rightoption"), Some(0xffea));
+        assert_eq!(modifier_keysym("cmd"), Some(0xffeb));
+        assert_eq!(modifier_keysym("a"), None, "a letter is not a modifier");
+        assert_eq!(modifier_keysym("capslock"), None);
+        assert_eq!(modifier_keysym("hyper"), None);
+        let mut held = Held::default();
+        assert!(held_modifier_keysyms(&held).is_empty());
+        for key in ["control", "a", "ctrl", "shift"] {
+            held.apply(&PlannedEvent::KeyDown { key: key.into() });
+        }
+        held.apply(&PlannedEvent::MouseDown { button: Button::Left });
+        assert_eq!(
+            held_modifier_keysyms(&held),
+            vec![0xffe3, 0xffe1],
+            "ctrl once (two names, one keysym), no letter, no button"
+        );
     }
 }

@@ -1,7 +1,10 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`,
+and on a GPU `cohere:transcribe-2-nano` and `cohere:transcribe-2`
+(cohere_speech.py, the `cohere-stt` extra; installed into the Hugging Face
+cache instead of the folder below).
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -24,9 +27,11 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 import httpx
+
+from . import cohere_speech
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
@@ -171,7 +176,23 @@ DEFAULT = "parakeet:v3"
 
 
 def is_local(spec: str) -> bool:
-    return spec in MODELS
+    return spec in MODELS or spec in cohere_speech.MODELS
+
+
+def specs() -> list[str]:
+    """Every model `speech-model` knows, ONNX ones first."""
+    return [*MODELS, *cohere_speech.MODELS]
+
+
+def runtime_problem(spec: str) -> str | None:
+    """Why the Python packages this model needs are missing, or None."""
+    if spec in cohere_speech.MODELS:
+        return None if cohere_speech.runtime_available() else cohere_speech.NO_RUNTIME
+    if not python_supported():
+        return UNSUPPORTED
+    if not runtime_available():
+        return NO_RUNTIME
+    return None
 
 
 def models_root() -> Path:
@@ -221,10 +242,10 @@ def runtime_available() -> bool:
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
     fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
-    if not python_supported():
-        return UNSUPPORTED
-    if not runtime_available():
-        return NO_RUNTIME
+    if spec in cohere_speech.MODELS:
+        fix = f"Download it with: freefall speech-model install {spec}"
+    if why := runtime_problem(spec):
+        return why
     if not installed(spec):
         return f"The speech model {spec} is not downloaded. {fix}"
     return None
@@ -232,6 +253,8 @@ def problem(spec: str) -> str | None:
 
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
+    if spec in cohere_speech.MODELS:
+        return cohere_speech.installed(spec)
     folder = model_dir(spec)
     return all(
         (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
@@ -246,7 +269,14 @@ def install(
     http: httpx.Client | None = None,
 ) -> Path:
     """Copy or download the model. A file appears under its name only after
-    its hash matched, so a stopped download never looks installed."""
+    its hash matched, so a stopped download never looks installed. A Cohere
+    model goes into the Hugging Face cache (returns that cache's folder)."""
+    if spec in cohere_speech.MODELS:
+        try:
+            cohere_speech.install(spec, progress)
+        except cohere_speech.CohereSpeechError as exc:
+            raise LocalSpeechError(str(exc)) from exc
+        return Path(os.environ.get("HF_HUB_CACHE") or Path.home() / ".cache/huggingface/hub")
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
@@ -308,6 +338,12 @@ def install(
 
 
 def remove(spec: str) -> None:
+    if spec in cohere_speech.MODELS:
+        try:
+            cohere_speech.remove(spec)
+        except cohere_speech.CohereSpeechError as exc:
+            raise LocalSpeechError(str(exc)) from exc
+        return
     folder = model_dir(spec)
     try:
         shutil.rmtree(folder)
@@ -354,19 +390,24 @@ class Model:
         )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
-        np = self.np
-        wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
-        if rate != RATE and len(wave):
-            at = np.arange(int(len(wave) * RATE / rate)) * rate / RATE
-            wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
-        if len(wave) < RATE // 10:
+        audio = wave(self.np, pcm, rate)
+        if audio is None:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        return str(self.asr.recognize(audio, sample_rate=RATE, **options)).strip()
 
 
-_model: Model | None = None
+def wave(np: Any, pcm: bytes, rate: int) -> Any:
+    """16-bit PCM as float32 at 16 kHz, or None when shorter than 0.1 s."""
+    out = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
+    if rate != RATE and len(out):
+        at = np.arange(int(len(out) * RATE / rate)) * rate / RATE
+        out = np.interp(at, np.arange(len(out)), out).astype(np.float32)
+    return out if len(out) >= RATE // 10 else None
+
+
+_model: Model | cohere_speech.Model | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
@@ -377,8 +418,28 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
             if why := problem(spec):
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
-            _model = Model(spec)
+            _model = cohere_speech.Model(spec) if spec in cohere_speech.MODELS else Model(spec)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+
+
+def auto_stt(fallback: str, probe: Callable[[], int | None] = cohere_speech.free_vram) -> tuple[str, str]:
+    """The speech-to-text engine when the user set none, and one line why:
+    a Cohere model that fits the free VRAM (cohere_speech.choose), else
+    Parakeet when it is ready, else `fallback` (the configured default).
+    Measures the GPU only when the extra and a model are installed."""
+    if not cohere_speech.runtime_available():
+        why = "the cohere-stt extra is missing (pip install -e '.[cohere-stt]')"
+        spec = None
+    elif not (ready := {s for s in cohere_speech.MODELS if cohere_speech.installed(s)}):
+        why = f"no Cohere model is downloaded (freefall speech-model install {cohere_speech.NANO})"
+        spec = None
+    else:
+        spec, why = cohere_speech.choose(probe(), ready)
+    if spec:
+        return spec, why
+    if problem(DEFAULT) is None:
+        return DEFAULT, why
+    return fallback, why
 
 
 def preload(spec: str) -> None:

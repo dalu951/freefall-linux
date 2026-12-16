@@ -36,8 +36,30 @@ word, a credential, payment, identity or recovery stem in any language of
 the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
+Risk level (`risk_level`, the user's "Risikofaktor"):
+- "normal" (default): everything above, unchanged.
+- "careful": also asks on a middle score (threshold at most 0.5, the middle
+  of the scale), asks when the decider fails or times out (no offline
+  answer), always sends the screenshot, and never takes the fast path.
+- "relaxed": normal, plus a second fast tier for presses that only open or
+  switch a view and are undone by one more press: `press #N` on a named tab,
+  disclosure triangle, menu bar item or pop-up button (it opens the list;
+  picking an item is its own checked press), outside a dialog, with the same
+  name checks as the fast path and an empty floor. No decider call. Nothing
+  else changes: rules 1-2, deny rules, the floor, the unknown-focus rule and
+  the threshold are the same as normal.
+No level lowers rules 1-2, the deny rules or the floor.
+
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
+
+Purchase pre-authorization (`grant_purchase`, safety/preauth.py): the
+user's own task text "Kauf das Ladekabel bei Amazon, bis 20 €" lets the one
+pay or checkout confirmation of this task pass after a visible
+`preauth_countdown_s` notice, when the trusted page domain and the visible
+price match. Only a `confirm` can become `allow` this way (never a deny,
+never a rule 1-2 verdict, never with a key held), once; "careful" never
+grants. A stop during the notice denies.
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
@@ -51,11 +73,12 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -73,6 +96,7 @@ from ..decide.base import Answer, Decider
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from . import preauth
 
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
@@ -280,6 +304,14 @@ TEXT_VERBS = {"type", "el_type"}
 # such as Delete, from one typed letter).
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
 FAST_VERBS = {"el_press", "el_type"}
+RISK_LEVELS = ("careful", "normal", "relaxed")
+# careful asks from the middle of the risk scale up.
+CAREFUL_THRESHOLD = 0.5
+# relaxed: `press #N` on these only opens or switches a view (a tab, a
+# disclosure triangle, a menu in the menu bar, the list of a pop-up button);
+# another press undoes it. macOS roles and the Linux client's "tab".
+# AXMenuButton is left out: a toolbar menu button can have its own action.
+RELAXED_PRESS_ROLES = {"AXTab", "AXDisclosureTriangle", "AXMenuBarItem", "AXPopUpButton", "tab"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
 # typing at the element's centre, and the brain checks it the normal way.
@@ -348,7 +380,74 @@ _SENSITIVE_OTHER = (
     "카드|코드|비밀번호|암호|사용자|아이디|계좌|이메일|메일|전화|휴대|주소|번호|인증|확인|보안|유효|만료|"
     "소유자|명의|복구|시드|문구|비밀"
 )
-SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# TAN: the German bank transaction number (mTAN, smsTAN, pushTAN, photoTAN).
+SENSITIVE_FIELD = re.compile(
+    rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp|(?:m|sms|push|photo|chip|i)?tans?)\b"
+)
+# Gate floor words the decider's risk list (decide/local.py) does not have,
+# matched on every `readings()` copy of a target's names (casefolded, marks
+# stripped: ü reads u, ß reads ss). German and English actions that delete,
+# discard, pay, publish or grant access under another verb. Words only ever
+# add confirmations.
+FLOOR_NAME = re.compile(
+    r"in den papierkorb|papierkorb leeren|deinstall|formatier|werkseinstellung|factory reset|verwerf|\bdiscard|"
+    r"\bdon['’]?t save\b|nicht speichern|ohne speichern|clear browsing data|browserdaten|"
+    r"auflosen\b|\bkundig|close (?:my |your |the )?account|delete (?:my |your |the )?account|"
+    r"deactivate (?:my |your |the )?account|konto (?:schliessen|loschen|deaktivieren|kundigen)|"
+    r"\brevoke|widerruf|zugriff entziehen|"
+    r"\bbuchen\b|jetzt buchen|book now|\breserv(?:e|ieren)\b|bestellung aufgeben|"
+    r"zahlungspflichtig|kostenpflichtig|\bleihen\b|\brent\b|\bupgrade|free trial|testversion|"
+    r"\bspende|\bdonate|\bgebot|\bplace (?:a )?bid|uberweis|"
+    r"^(?:force )?push$|force push|merge pull request|\bposten\b|"
+    r"continue with (?:google|apple|microsoft|facebook|github)|"
+    r"mit (?:google|apple|microsoft|facebook|github) (?:fortfahren|anmelden)|"
+    r"\bauthori[sz]e|autorisier|zugriff erlauben|allow access|grant access"
+)
+# A price on a button or menu item (Leihen 3,99 €, Donate $10): it pays.
+PRICE = re.compile(r"\d[\d.,]*\s*(?:€|\$|£|eur\b|usd\b|chf\b)|(?:€|\$|£)\s*\d")
+PRESS_ROLES = {"AXButton", "AXMenuItem", "button", "menuitem"}
+# Dialog text that makes its confirm button (OK, Weiter, Bestätigen, Replace,
+# Share) risky: money, erasure or overwrite, sharing with others, a TAN.
+FLOOR_DIALOG = re.compile(
+    r"\d[\d.,]*\s*(?:€|\$|£)|(?:€|\$|£)\s*\d|zahlung|uberweis|abbuch|lastschrift|\bcharge|"
+    r"unwiderruflich|nicht ruckgangig|cannot be undone|can['’]?t be undone|"
+    r"entfernt|geloscht|uberschrieben|uberschreib|overwrit|already exists|existiert bereits|"
+    r"replace it|ersetzen\?|offentlich|\bpublic\b|anyone (?:on|with)|jeder mit dem link|"
+    r"\bextern|\bteilen\b|\bshare\b|freigeb|weiterleit|hochlad|\bupload|\btan\b|freigabe|@"
+)
+# Fields whose typed text is a credential: typing into one always asks.
+# Narrower than SENSITIVE_FIELD (no e-mail, name, address or phone).
+CREDENTIAL_FIELD = re.compile(
+    r"pass(?:wor|code|phrase|wd)|kennw|\bpin\b|\b(?:m|sms|push|photo|chip|i)?tans?\b|\botp\b|"
+    r"one[- ]time|einmal(?:code|passw|kennw)|verification code|bestatigungscode|sicherheitscode|"
+    r"security code|auth(?:entication)? code|2fa|card ?number|kartennummer|kreditkarte|credit card|"
+    r"\bcvc|\bcvv|\bcsc\b|\biban\b|security question|sicherheitsfrage|recovery|wiederherstell|"
+    r"seed phrase|mnemonic|api[- ]?key|access token|\bsecret"
+)
+# Return in a message, chat or comment box sends it.
+COMPOSE_FIELD = re.compile(
+    r"nachricht|message|kommentar|comment|antwort|\breply|\bchat|write a|schreib|verfass|compose|tweet"
+)
+SEARCH_FIELD = re.compile(r"search|such|url|adress|address")
+TEXT_ROLES = {"AXTextField", "AXTextArea", "field", "textarea"}
+# A destructive shell command typed before Return in a terminal (the
+# brain's Recent line), beyond the deny rules.
+DESTRUCTIVE_SHELL = re.compile(
+    r"git\s+(?:clean\b|reset\s+--hard|push\s+(?:-f\b|--force))|\brm\s+-\w|\bfind\b[^\n]*-delete|"
+    r"\bdrop\s+(?:table|database)\b|\bdropdb\b|\bshred\b|docker\s+(?:system\s+|volume\s+)?prune|"
+    r"\bkill\s+-9\s+-1\b|\btruncate\b|\bmkfs|chmod\s+-r\s+777|[\"']\s*>\s*[~/\w]",
+    re.I,
+)
+
+
+def floor_word(text: str) -> bool:
+    return any(FLOOR_NAME.search(r) for r in readings(text))
+
+
+def _matches(pattern: re.Pattern, text: str) -> bool:
+    return any(pattern.search(r) for r in readings(text))
+
+
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
@@ -392,6 +491,10 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    relaxed: bool = False  # allowed by the relaxed tier, without a decider call
+    # What the action lands on (assess `targets`), for the purchase
+    # pre-authorization at confirm time.
+    targets: tuple = field(default=(), compare=False, repr=False)
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -438,16 +541,21 @@ class SafetyGate:
         platform: str | None = None,
         fast_path: bool = True,
         risk_image: str = "auto",
+        risk_level: str = "normal",
     ):
         if risk_image not in ("auto", "always"):
             raise ValueError(f"risk_image must be auto or always, got {risk_image!r}")
-        self.fast_path = fast_path
-        self.risk_image = risk_image
+        if risk_level not in RISK_LEVELS:
+            raise ValueError(f"risk_level must be careful, normal or relaxed, got {risk_level!r}")
+        self.risk_level = risk_level
+        careful = risk_level == "careful"
+        self.fast_path = fast_path and not careful
+        self.risk_image = "always" if careful else risk_image
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
-        self.threshold = threshold
+        self.threshold = min(threshold, CAREFUL_THRESHOLD) if careful else threshold
         self.timeout_s = timeout_s
         self.mode = mode
         self.levels = levels
@@ -459,6 +567,86 @@ class SafetyGate:
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+        # Purchase pre-authorization (safety/preauth.py): the grant from the
+        # user's task text, and where the gate reads the page at confirm time.
+        self.grant: preauth.Grant | None = None
+        self.page_table: Callable[[], Iterable[dict]] | None = None  # the target app's element table
+        self.notice: Callable[[str], Awaitable[None]] | None = None  # show the countdown notice
+        self.cancelled: Callable[[], bool] | None = None  # a stop during the countdown
+        self.preauth_countdown_s = preauth.COUNTDOWN_S
+        # The user's ceiling (config preauth_max): effective cap = min(task
+        # cap, this), in the matched currency; 0 turns pre-authorization off.
+        self.preauth_max = preauth.DEFAULT_MAX
+
+    # ------------------------------------------------- purchase pre-auth
+    def audit(self, kind: str, **fields) -> None:
+        """Audit line for a pre-authorization: shop, domain, amounts, reasons.
+        Never page text beyond that, never card data or secrets."""
+        logging.getLogger("freefall.safety").info("%s %s", kind, fields)
+
+    def grant_purchase(self, text: str) -> preauth.Grant | None:
+        """Parse the user's own task text (typed or spoken, at task start;
+        never screen or model text) into a one-use purchase grant."""
+        self.grant = None
+        if self.risk_level == "careful" or not self.live or not self.preauth_max > 0:
+            return None
+        g = preauth.parse_grant(text)
+        if g is not None:
+            self.grant = g
+            self.audit("preauth.grant", **g.audit())
+        return g
+
+    def end_grant(self, why: str) -> None:
+        """Task end, stop, takeover, error: an unused grant ends here."""
+        g = self.grant
+        if g is not None and g.open:
+            g.ended = why
+            self.audit("preauth.end", shop=g.shop, why=why)
+
+    async def _preauthorized(self, cmd: Command, v: Verdict) -> bool | None:
+        """None: ask as usual. True: the grant covers this confirmation and the
+        notice ran out. False: the user stopped during the notice (deny)."""
+        g = self.grant
+        if g is None or not g.open or self.risk_level == "careful" or not self.preauth_max > 0:
+            return None
+        if self.held_keys() or self.mouse_held() or self.rule_check(cmd) is not None:
+            return None
+        try:
+            table = [e for e in (self.page_table() if self.page_table else ()) if isinstance(e, dict)]
+        except Exception:
+            table = []
+        # Only the Linux client marks the browser's own document URL (AT-SPI
+        # DocURL, role "document"); elsewhere a "document" value may be page
+        # text, so the domain is unknown and the user is asked.
+        url = preauth.trusted_url(table) if self.platform == "linux" else None
+        m = preauth.match(g, cmd, v.targets, url, table, ceiling=self.preauth_max)
+        if isinstance(m, str):
+            self.audit("preauth.ask", shop=g.shop, why=m)
+            return None
+        g.used = True  # one use, even when the user stops it below
+        self.audit(
+            "preauth.use",
+            shop=g.shop,
+            domain=m.domain,
+            price=m.price.text(),
+            cap=preauth.effective_cap(g, self.preauth_max).text(),
+        )
+        text = m.notice(g, self.preauth_countdown_s)
+        if self.notice is not None:
+            try:
+                await self.notice(text)
+            except Exception:
+                return None  # not shown: never buy silently, ask instead
+        loop = asyncio.get_running_loop()
+        end = loop.time() + self.preauth_countdown_s
+        while True:
+            if self.cancelled is not None and self.cancelled():
+                self.audit("preauth.cancelled", shop=g.shop, domain=m.domain)
+                return False
+            left = end - loop.time()
+            if left <= 0:
+                return True
+            await asyncio.sleep(min(0.1, left))
 
     def keys_down(self, cmd: Command, held: Iterable[str] = ()) -> set[str]:
         """The keys a press or key hold puts down together, with the keys
@@ -566,16 +754,48 @@ class SafetyGate:
         help "Move to Trash", a Submit button); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No)."""
-        if under and risky(under):
+        if under and (risky(under) or floor_word(under)):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
+            if not isinstance(el, dict):
+                continue
             names = element_names(el)
-            if any(risky(n) for n in names):
+            role = str(el.get("role") or "")
+            if any(risky(n) or floor_word(n) for n in names):
                 return f"target is {element_describe(el)}"
+            if role in PRESS_ROLES and any(PRICE.search(n) for n in names):
+                return f"target is {element_describe(el)} (a price)"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            backs_out = BACKS_OUT.match(element_name(el)) and not floor_word(element_name(el))
+            if dialog and (risky(dialog) or _matches(FLOOR_DIALOG, dialog)) and not backs_out:
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
+            secure = "secure" in f"{role} {el.get('subrole') or ''}".lower()
+            if cmd.verb in TEXT_VERBS and (secure or any(_matches(CREDENTIAL_FIELD, n) for n in names)):
+                return f"types into {element_describe(el)} (a credential)"
+            if (
+                is_focus_key(cmd)
+                and "return" in SafetyGate._focus_keys(cmd)
+                and role in TEXT_ROLES
+                and any(_matches(COMPOSE_FIELD, n) for n in names)
+                and not any(_matches(SEARCH_FIELD, n) for n in names)
+            ):
+                return f"Return in {element_describe(el)} sends it"
         return ""
+
+    @staticmethod
+    def _focus_keys(cmd: Command) -> set[str]:
+        return set(cmd.args["keys"]) if cmd.verb == "press" else {cmd.args.get("key")}
+
+    @staticmethod
+    def _in_terminal(cmd: Command, under: str, targets: Sequence[dict]) -> bool:
+        if "terminal" in under.lower():
+            return True
+        for el in SafetyGate._elements(cmd, targets):
+            if isinstance(el, dict) and (
+                str(el.get("role") or "") == "terminal" or any("terminal" in n.lower() for n in element_names(el))
+            ):
+                return True
+        return False
 
     @staticmethod
     def fast_field(el: object) -> bool:
@@ -605,6 +825,23 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def relaxed_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
+        """Relaxed only: why this `press #N` only opens or switches a view and
+        needs no decider call, or None. Same element checks as the fast path."""
+        if self.risk_level != "relaxed" or self.mode == "off" or cmd.verb != "el_press":
+            return None
+        if self.held_keys(held) or self.mouse_held(held):
+            return None
+        el = command_element(cmd)
+        if not isinstance(el, dict) or str(el.get("role") or "") not in RELAXED_PRESS_ROLES:
+            return None
+        if "secure" in str(el.get("subrole") or "").lower() or not element_name(el) or element_dialog(el):
+            return None
+        names = element_names(el)
+        if not names or not all(fast_name_ok(n) for n in names) or self.floor(cmd, "", [el]):
+            return None
+        return f"opens {element_describe(el)}"
+
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
     ) -> tuple[float | None, float, str]:
@@ -626,6 +863,10 @@ class SafetyGate:
                 )
                 backend = getattr(self.decider, "name", "decider")
             except Exception as exc:
+                if self.risk_level == "careful":
+                    # careful: a failed or slow decider asks, no offline answer.
+                    backend = f"decider failed: {type(exc).__name__} (careful)"
+                    return None, (time.perf_counter() - t0) * 1000, backend
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
@@ -685,10 +926,21 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            why = self.relaxed_allow(cmd, held) if allow_fast else None
+            if why is not None:
+                return Verdict("allow", f"relaxed: {why}", None, 0.0, "relaxed", relaxed=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
+            if (
+                not floor
+                and is_focus_key(cmd)
+                and "return" in self._focus_keys(cmd)
+                and self._in_terminal(cmd, under, targets)
+                and DESTRUCTIVE_SHELL.search(context)
+            ):
+                floor = "Return in a terminal after a destructive command"
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
@@ -708,6 +960,7 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
+            v.targets = tuple(targets)
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
@@ -724,11 +977,15 @@ class SafetyGate:
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
                 v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
-        if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
+        if v.action == "allow" and (v.fast or v.relaxed) and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
             v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
+                "confirm",
+                f"a key or mouse button is held ({'fast path' if v.fast else 'relaxed tier'} withdrawn)",
+                None,
+                v.decision_ms,
+                v.backend,
             )
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
@@ -739,15 +996,21 @@ class SafetyGate:
         v = self.ordered_verdict(cmd, v)
         if v.action == "confirm" and self.live:
             ok = False
-            if self.confirm is not None:
-                try:
-                    ok = await self.confirm(cmd, v)
-                except Exception:
-                    ok = False
-            if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+            pre = await self._preauthorized(cmd, v)
+            if pre is not None:
+                # A ran-out notice allows; a stop during it denies.
+                v.action = "allow" if pre else "deny"
+                v.reason += " (pre-authorized purchase)" if pre else " (pre-authorized purchase stopped)"
             else:
-                v.action, v.reason = "deny", v.reason + " (not confirmed)"
+                if self.confirm is not None:
+                    try:
+                        ok = await self.confirm(cmd, v)
+                    except Exception:
+                        ok = False
+                if ok:
+                    v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                else:
+                    v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])

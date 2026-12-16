@@ -93,6 +93,29 @@ local-stt = [
   "humanfriendly==10.1; python_version >= '3.12' and python_version < '3.14'",
   "packaging==26.4; python_version >= '3.12' and python_version < '3.14'",
 ]
+# Cohere Transcribe 2 on a GPU (audio/cohere_speech.py), several GB with
+# CUDA. Opt-in: no brain ships it and nothing installs it at runtime; the
+# models go into the Hugging Face cache (freefall speech-model install).
+cohere-stt = [
+  "torch==2.13.0",
+  "transformers==5.27.1",
+  "huggingface-hub==2.7.0",
+  "safetensors==0.8.0",
+  "tokenizers==0.23.3",
+  "numpy==2.5.5",
+]
+# Experimental: Laya answers addressed_to_agent locally (decide/laya.py,
+# decider spec laya:<inner decider>).
+laya = [
+  "laya==0.6.0",
+  "vegaml==0.20.8",
+  "torch==2.13.0",
+  "transformers==5.27.1",
+  "huggingface-hub==2.7.0",
+  "safetensors==0.8.0",
+  "tokenizers==0.23.3",
+  "numpy==2.5.5",
+]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
        "coverage==7.18.0"]

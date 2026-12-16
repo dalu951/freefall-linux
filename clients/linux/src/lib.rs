@@ -28,34 +28,58 @@
 //! mapping, portal parsing) are pure and tested on any OS.
 
 pub mod atspi;
+pub mod audio;
 pub mod ax;
+pub mod brain_proc;
 pub mod display;
+pub mod evdev;
 pub mod input;
+pub mod ipc;
 pub mod keysyms;
+pub mod launcher;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod secrets;
+pub mod settings;
 pub mod target;
+pub mod tray;
+pub mod ui_state;
+pub mod voice_session;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod audio_cmd;
+#[cfg(target_os = "linux")]
+pub mod evdev_monitor;
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub mod gui;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pw_audio;
+#[cfg(target_os = "linux")]
+pub mod tray_dbus;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
-use freefall_client_core::backend::Backends;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use freefall_client_core::backend::{Backends, Launcher};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::session::UserMonitor;
 
-use crate::monitor::ChannelMonitor;
+use crate::monitor::{ChannelMonitor, Signal};
 
 pub const CLIENT_NAME: &str = "freefall-linux/0.1";
 
@@ -72,12 +96,97 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// What must live as long as the run: dropping the Wayland shortcut
+/// session closes it, and the monitor reads that as a stop.
+pub type KeepAlive = Vec<Box<dyn std::any::Any>>;
+
 /// The real backends for one run, with the app instance `--private` resolved
 /// to and the user-input monitor (None when none could start).
 pub struct Real {
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
+    /// Hold this until the session ends.
+    pub keep_alive: KeepAlive,
+}
+
+/// A started monitor whose guard must outlive the session: the guard goes
+/// into `keep`; the error stays an error.
+pub fn keep_guard<G: 'static>(started: Result<G, String>, keep: &mut KeepAlive) -> Result<(), String> {
+    started.map(|g| keep.push(Box::new(g)))
+}
+
+/// The primary stop monitor, else the fallback (only for acting modes: a
+/// dry run reads no /dev/input it does not need).
+pub fn monitor_or_fallback(
+    mode: Mode,
+    primary: Result<(), String>,
+    fallback: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match primary {
+        Ok(()) => Ok(()),
+        Err(_) if mode.posts_nothing() => primary,
+        Err(first) => fallback().map_err(|second| format!("{first}; fallback: {second}")),
+    }
+}
+
+/// `--stop`, `--toggle`, `--ptt-*`: a quick command for the running app,
+/// sent before anything else starts.
+pub fn quick_command(args: &[String]) -> Option<ipc::IpcCommand> {
+    ipc::parse_ipc_flag(args)
+}
+
+/// The core's app launcher on top of `.desktop` entries. Dry-run opens
+/// nothing (the session plans it instead; this is the second lock).
+pub struct AppLauncher {
+    open: OpenFn,
+}
+
+/// Opens an app or folder by name.
+pub type OpenFn = Box<dyn FnMut(&str) -> Result<(), String>>;
+
+impl AppLauncher {
+    pub fn new(open: OpenFn) -> AppLauncher {
+        AppLauncher { open }
+    }
+
+    /// From the XDG directories of this process.
+    pub fn desktop() -> Result<AppLauncher, String> {
+        let mut l = launcher::DesktopLauncher::from_env()?;
+        Ok(AppLauncher::new(Box::new(move |t| l.open(t))))
+    }
+}
+
+impl Launcher for AppLauncher {
+    fn open(&mut self, target: &str, mode: Mode) -> Result<(), String> {
+        if mode == Mode::DryRun {
+            return Err("bad_command: dry-run opens nothing".into());
+        }
+        (self.open)(target)
+    }
+}
+
+/// Push-to-talk signals the session loop takes from the monitor.
+pub type PttQueue = Rc<RefCell<VecDeque<Signal>>>;
+
+/// [`user_monitor`] that keeps `PttDown`/`PttUp` for the voice loop instead
+/// of dropping them; stop and user events go to the core as before.
+pub fn split_monitor(mut monitor: ChannelMonitor) -> (UserMonitor, PttQueue) {
+    let queue: PttQueue = Rc::new(RefCell::new(VecDeque::new()));
+    let q = queue.clone();
+    let start = std::time::Instant::now();
+    let poll = Box::new(move || {
+        let mut out = Vec::new();
+        for s in monitor.drain_all() {
+            match s {
+                Signal::User(e) => out.push(e),
+                Signal::Stop => out.extend(monitor::stop_events(start.elapsed().as_secs_f64())),
+                ptt @ (Signal::PttDown | Signal::PttUp) => q.borrow_mut().push_back(ptt),
+            }
+        }
+        out
+    });
+    (poll, queue)
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -95,6 +204,8 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
+    // Held to the end of the run (the Wayland shortcut session).
+    let _keep_alive = real.keep_alive;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -114,6 +225,15 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = quick_command(&args) {
+        return send_quick(cmd);
+    }
+    // GUI entry (feature `gui`): `--gui`, or no arguments at all. Without
+    // the feature the command line behaves as before.
+    #[cfg(all(target_os = "linux", feature = "gui"))]
+    if gui::wants_gui(&args) {
+        return gui::run(&args);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -132,15 +252,45 @@ pub fn main() -> i32 {
     runner::exit_code(result)
 }
 
-/// The Linux backends for this session.
+#[cfg(target_os = "linux")]
+fn send_quick(cmd: ipc::IpcCommand) -> i32 {
+    match ipc::call(cmd) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!(
+                "freefall-linux {}: the app did not answer ({e}). Is it running?",
+                cmd.flag()
+            );
+            1
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_quick(cmd: ipc::IpcCommand) -> i32 {
+    eprintln!("freefall-linux {}: quick commands need Linux", cmd.flag());
+    2
+}
+
+/// The Linux backends for this session, with the push-to-talk chord from
+/// the saved settings (the default when there are none).
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    let env = |k: &str| std::env::var(k).ok();
+    let chord = settings::settings_path(&env)
+        .map(|p| settings::load(&p).0.ptt_chord)
+        .unwrap_or_else(|| settings::DEFAULT_PTT_CHORD.into());
+    real_backends_with(mode, private, &chord)
+}
+
+/// [`real_backends`] with an explicit push-to-talk chord ("ctrl+space").
+pub fn real_backends_with(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, ptt_chord)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, ptt_chord);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -171,10 +321,15 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, ptt_chord: &str) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
+        let mut keep_alive = KeepAlive::new();
+        let evdev = |tx| match evdev_monitor::start(tx) {
+            s if s.is_running() => Ok(()),
+            s => Err(format!("evdev: {s:?}")),
+        };
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
         // neither connects to the accessibility bus nor turns it on.
         let mut atspi = match private {
@@ -202,7 +357,8 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
+                let primary = x11::start_monitor_with(tx.clone(), &x11::PttChord::parse(ptt_chord).unwrap_or_default());
+                let monitor = monitor_or_fallback(mode, primary, || evdev(tx)).ok().map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -212,6 +368,7 @@ mod linux {
                     },
                     target,
                     monitor,
+                    keep_alive,
                 })
             }
             DisplayServer::Wayland => {
@@ -228,8 +385,12 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                // The guard lives in `keep_alive` for the whole run: dropping it
+                // closes the shortcut session, which reads as a stop. No bound
+                // stop shortcut and no readable /dev/input means no monitor:
+                // acting modes are refused.
+                let primary = keep_guard(portal_dbus::start_shortcut_monitor(tx.clone()), &mut keep_alive);
+                let monitor = monitor_or_fallback(mode, primary, || evdev(tx)).ok().map(|_| monitor);
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -239,6 +400,7 @@ mod linux {
                     },
                     target,
                     monitor,
+                    keep_alive,
                 })
             }
         }
@@ -302,6 +464,98 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+    }
+
+    #[test]
+    fn quick_commands_are_recognised() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(quick_command(&args(&["--stop"])), Some(ipc::IpcCommand::Stop));
+        assert_eq!(
+            quick_command(&args(&["--ptt-toggle"])),
+            Some(ipc::IpcCommand::PttToggle)
+        );
+        assert_eq!(quick_command(&args(&["--toggle"])), Some(ipc::IpcCommand::Toggle));
+        assert_eq!(quick_command(&args(&["--fake", "--text", "hi"])), None);
+        // Drive opt-in still reaches the core runner.
+        let a = runner::parse_args(&args(&["--mode", "drive", "--yes-drive", "--confirm"])).unwrap();
+        assert!(a.drive_consent && a.interactive_confirm && a.mode == Mode::Drive);
+    }
+
+    #[test]
+    fn the_shortcut_guard_lives_as_long_as_the_run() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Guard(Arc<AtomicBool>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut keep = KeepAlive::new();
+        assert!(keep_guard(Ok(Guard(closed.clone())), &mut keep).is_ok());
+        assert!(
+            !closed.load(Ordering::SeqCst),
+            "a started monitor is not closed at once"
+        );
+        assert!(keep_guard::<Guard>(Err("no portal".into()), &mut keep).is_err());
+        assert_eq!(keep.len(), 1);
+        drop(keep);
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn fallback_monitor_only_for_acting_modes() {
+        let used = std::cell::Cell::new(false);
+        let fb = || {
+            used.set(true);
+            Ok(())
+        };
+        assert!(monitor_or_fallback(Mode::Drive, Ok(()), fb).is_ok());
+        assert!(!used.get());
+        assert!(monitor_or_fallback(Mode::DryRun, Err("x".into()), || Ok(())).is_err());
+        assert!(monitor_or_fallback(Mode::Background, Err("x".into()), fb).is_ok());
+        assert!(used.get());
+        let e = monitor_or_fallback(Mode::Drive, Err("portal".into()), || Err("no access".into())).unwrap_err();
+        assert!(e.contains("portal") && e.contains("no access"));
+    }
+
+    #[test]
+    fn launcher_opens_nothing_in_dry_run() {
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        let mut l = AppLauncher::new(Box::new(move |t| {
+            o.borrow_mut().push(t.to_string());
+            Ok(())
+        }));
+        assert!(l.open("gedit", Mode::DryRun).is_err());
+        l.open("gedit", Mode::Background).unwrap();
+        l.open("Documents", Mode::Drive).unwrap();
+        assert_eq!(*opened.borrow(), ["gedit", "Documents"]);
+    }
+
+    #[test]
+    fn split_monitor_keeps_push_to_talk_for_the_voice_loop() {
+        use freefall_client_core::safety::{UserEvent, UserEventKind};
+        let (m, tx) = ChannelMonitor::new();
+        let (mut poll, ptt) = split_monitor(m);
+        let key = UserEvent {
+            kind: UserEventKind::KeyDown { escape: false },
+            tag: 0,
+            t: 0.0,
+        };
+        tx.send(Signal::PttDown).unwrap();
+        tx.send(Signal::User(key)).unwrap();
+        tx.send(Signal::PttUp).unwrap();
+        assert_eq!(poll().len(), 1);
+        assert_eq!(
+            ptt.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [Signal::PttDown, Signal::PttUp]
+        );
+        tx.send(Signal::Stop).unwrap();
+        assert_eq!(poll().len(), 2, "a stop is Esc twice for the core");
+        drop(tx);
+        assert_eq!(poll().len(), 2, "a dead monitor is a stop");
     }
 
     #[test]

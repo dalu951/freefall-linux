@@ -46,6 +46,8 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "risk_level": getattr(args, "risk_level", None),
+        "preauth_max": getattr(args, "preauth_max", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -78,10 +80,13 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "cohere",
     }:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
+    if vendor == "laya":
+        return _key_vendor(rest or "local")
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
@@ -626,6 +631,11 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    from .audio import local_speech
+
+    if local_speech.is_local(cfg.stt):
+        why = local_speech.problem(cfg.stt)
+        return f"{cfg.stt}, audio stays on this computer: {'not ready' if why else 'ready'}{lang}", why
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -741,7 +751,9 @@ def cmd_doctor(args) -> int:
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
+    stt_line = stt_choice(cfg)
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+    print(f"Speech-to-text engine: {stt_line.removeprefix('speech-to-text ')}")
     selection = app_selection() if sys.platform == "darwin" else (None, None)
     for line in selected_key_report(cfg, *selection):
         print(line)
@@ -883,6 +895,7 @@ async def _run_async(args, cfg: Config) -> int:
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
         risk_image=cfg.risk_image,
+        risk_level=cfg.risk_level,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
@@ -1345,6 +1358,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
+    r.add_argument("--risk-level", choices=["careful", "normal", "relaxed"], help="risk tolerance of the safety gate")
     r.set_defaults(func=cmd_run)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
@@ -1404,6 +1418,17 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--risk-level",
+        choices=["careful", "normal", "relaxed"],
+        help="risk tolerance of the safety gate (default: config risk_level, normal)",
+    )
+    serve.add_argument(
+        "--preauth-max",
+        type=float,
+        metavar="AMOUNT",
+        help="ceiling for pre-authorized purchases in the shop's currency; 0 turns them off (default 25)",
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1411,7 +1436,14 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=[
+            "parakeet:v3",
+            "canary:180m-flash",
+            "whisper:small",
+            "whisper:turbo",
+            "cohere:transcribe-2-nano",
+            "cohere:transcribe-2",
+        ],
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1539,6 +1571,8 @@ def _notes_json(args, cfg, store) -> int:
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
+    if cfg.stt_auto:
+        notes.append(stt_choice(cfg))
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
@@ -1584,6 +1618,18 @@ def serve_notes(cfg: Config) -> list[str]:
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
     return notes
+
+
+def stt_choice(cfg: Config) -> str:
+    """Pick the speech-to-text engine when the user set none (local_speech.auto_stt),
+    set cfg.stt, and say which one and why."""
+    from .audio import local_speech
+
+    if not cfg.stt_auto:
+        return f"speech-to-text {cfg.stt}: set explicitly"
+    spec, why = local_speech.auto_stt(cfg.stt)
+    cfg.stt, cfg.stt_auto = spec, False
+    return f"speech-to-text {spec}: chosen at start ({why})"
 
 
 def interpreter_line(executable: str | None = None, prefix: str | None = None, base_prefix: str | None = None) -> str:
@@ -1701,8 +1747,9 @@ def cmd_speech_model(args):
             return 0
         if not runtime:
             print("needs-runtime", flush=True)
-        for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+        for spec in local_speech.specs():
+            ok = local_speech.runtime_problem(spec) is None and local_speech.installed(spec)
+            print(spec, "ready" if ok else "missing", flush=True)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
@@ -1717,10 +1764,8 @@ def cmd_speech_model(args):
             print(f"progress {p:.2f}", flush=True)
 
     try:
-        if not local_speech.python_supported():
-            raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
-        if not runtime:
-            raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
+        if why := local_speech.runtime_problem(args.model):
+            raise local_speech.LocalSpeechError(why)
         local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)

@@ -56,6 +56,10 @@ if ! read -r DISPLAY_NUM <"$SCRATCH/display" || [[ ! "$DISPLAY_NUM" =~ ^[0-9]+$ 
 fi
 printf 'Xvfb ready on display :%s\n' "$DISPLAY_NUM"
 export DISPLAY=":$DISPLAY_NUM"
+# Run on Xvfb even when started from a Wayland desktop: the GTK fixtures would
+# otherwise open on the real Wayland session instead of this display.
+unset WAYLAND_DISPLAY
+export GDK_BACKEND=x11
 
 # The accessibility bus (at-spi2-core). The registry daemon starts on demand.
 LAUNCHER=""

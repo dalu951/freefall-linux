@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use x11rb::connection::{Connection, RequestConnection};
@@ -46,6 +46,7 @@ struct Atoms {
     wm_pid: u32,
     wm_state: u32,
     wm_state_hidden: u32,
+    active_window: u32,
 }
 
 /// One X connection with what every backend needs from it.
@@ -69,6 +70,7 @@ impl X11 {
             wm_pid: atom(b"_NET_WM_PID")?,
             wm_state: atom(b"_NET_WM_STATE")?,
             wm_state_hidden: atom(b"_NET_WM_STATE_HIDDEN")?,
+            active_window: atom(b"_NET_ACTIVE_WINDOW")?,
         };
         Ok(X11 {
             conn,
@@ -277,6 +279,109 @@ impl X11 {
         Ok((p.root_x, p.root_y))
     }
 
+    /// Whether X button `button` (1 left, 2 middle, 3 right) is down now.
+    pub fn button_down(&self, button: u8) -> Result<bool, String> {
+        let p = self.conn.query_pointer(self.root).map_err(e)?.reply().map_err(e)?;
+        Ok((1..=5).contains(&button) && u16::from(p.mask) & (1 << (7 + button)) != 0)
+    }
+
+    /// Whether any key that carries `keysym` is down now (the server's key
+    /// state: the user's keys and the agent's XTest keys alike).
+    pub fn keysym_down(&self, keysym: u32) -> Result<bool, String> {
+        let keys = self.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
+        Ok(self
+            .keycodes_for(keysym)?
+            .into_iter()
+            .any(|(code, _)| keys[(code / 8) as usize] & (1 << (code % 8)) != 0))
+    }
+
+    /// The app instance of the first window from `w` upwards that carries
+    /// `_NET_WM_PID`; None for the root or a window without an owner.
+    fn owner_up(&self, mut w: Window, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
+        for _ in 0..32 {
+            if w == x11rb::NONE || w == self.root {
+                return None;
+            }
+            if let Some(&pid) = self.prop32(w, self.atoms.wm_pid, AtomEnum::CARDINAL, 1).first() {
+                return Some(TargetBinding {
+                    pid,
+                    start_time: probe.start_time(pid)?,
+                });
+            }
+            w = self.conn.query_tree(w).ok()?.reply().ok()?.parent;
+        }
+        None
+    }
+
+    /// The app instance in front, which gets the keys: `_NET_ACTIVE_WINDOW`
+    /// when a window manager sets it, else the X input focus. None when
+    /// unknown (no focus, pointer-root focus, a window without a pid).
+    pub fn active_window_owner(&self, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
+        let active = self
+            .prop32(self.root, self.atoms.active_window, AtomEnum::WINDOW, 1)
+            .first()
+            .copied()
+            .filter(|w| *w != x11rb::NONE);
+        let w = match active {
+            Some(w) => w,
+            None => self.conn.get_input_focus().ok()?.reply().ok()?.focus,
+        };
+        // PointerRoot (1) is no window.
+        if w <= 1 {
+            return None;
+        }
+        self.owner_up(w, probe)
+    }
+
+    /// The app instance whose window is topmost at root point (x, y): the
+    /// root's children in stacking order, unmapped and override-redirect
+    /// ones (menus, tooltips) left out. None when that window has no owner
+    /// (no `_NET_WM_PID`, or its process is gone) or nothing is there.
+    pub fn owner_at(&self, x: f64, y: f64, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
+        let tree = self.conn.query_tree(self.root).ok()?.reply().ok()?;
+        // query_tree lists the children bottom to top.
+        for &child in tree.children.iter().rev() {
+            let Some(attrs) = self.conn.get_window_attributes(child).ok().and_then(|c| c.reply().ok()) else {
+                continue;
+            };
+            if attrs.map_state != MapState::VIEWABLE || attrs.override_redirect {
+                continue;
+            }
+            let Some(g) = self.conn.get_geometry(child).ok().and_then(|c| c.reply().ok()) else {
+                continue;
+            };
+            let border = 2.0 * g.border_width as f64;
+            let (gx, gy) = (g.x as f64, g.y as f64);
+            if x < gx || y < gy || x >= gx + g.width as f64 + border || y >= gy + g.height as f64 + border {
+                continue;
+            }
+            return self.owner_in_frame(child, x, y, probe);
+        }
+        None
+    }
+
+    /// The owner of the client window inside top-level `frame` at (x, y):
+    /// the frame itself when it carries the pid (no window manager), else
+    /// the listed client in it under the point, else its only client.
+    fn owner_in_frame(&self, frame: Window, x: f64, y: f64, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
+        if let Some(owner) = self.owner_up(frame, probe) {
+            return Some(owner);
+        }
+        let clients: Vec<Owned> = windows::owned(&self.list(), probe)
+            .into_iter()
+            .filter(|o| o.win.frame == frame)
+            .collect();
+        let inside = |o: &&Owned| {
+            let [rx, ry, rw, rh] = o.win.rect.map(|v| v as f64);
+            x >= rx && y >= ry && x < rx + rw && y < ry + rh
+        };
+        match clients.iter().find(inside) {
+            Some(o) => Some(o.owner),
+            None if clients.len() == 1 => Some(clients[0].owner),
+            None => None,
+        }
+    }
+
     /// Candidates for `--private`: every process that owns a window, by
     /// /proc name, executable and WM_CLASS.
     pub fn candidates(&self, probe: &dyn ProcessProbe) -> Vec<Candidate> {
@@ -316,9 +421,9 @@ pub struct X11Capture {
     probe: ProcProbe,
     /// Private mode: the only app instance frames may be built from.
     target: Option<TargetBinding>,
-    /// Frames this capture redirected (Automatic) with their Damage object;
-    /// unredirected and destroyed on drop.
-    redirected: RefCell<HashMap<Window, u32>>,
+    /// Frames this capture redirected (Automatic) with their Damage object
+    /// and client window; unredirected and destroyed on drop.
+    redirected: RefCell<HashMap<Window, (u32, Window)>>,
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
@@ -383,29 +488,52 @@ impl X11Capture {
                 &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(e)?;
-            // Created after the redirect: the server's seed copy is never
-            // reported, only drawing that happens from now on.
-            let damage = c.generate_id().map_err(e)?;
-            c.damage_create(damage, w.frame, damage::ReportLevel::BOUNDING_BOX)
-                .map_err(e)?;
-            c.clear_area(true, w.id, 0, 0, 0, 0).map_err(e)?;
-            self.redirected.borrow_mut().insert(w.frame, damage);
+            let (damage, since) = self.repaint(w.frame, w.id, None)?;
+            self.redirected.borrow_mut().insert(w.frame, (damage, w.id));
             self.paint
                 .borrow_mut()
-                .track(w.frame, client, [geo.width as i32, geo.height as i32]);
+                .track(w.frame, damage, since, client, [geo.width as i32, geo.height as i32]);
         }
         Ok(())
+    }
+
+    /// Make a new Damage object for `frame` in place of `old`, then ask the
+    /// app to repaint `client` (an Expose). Returns the object and the first
+    /// request sequence number whose reports count. The server itself
+    /// reports the whole window while it creates the object (Xorg damages
+    /// the window's border clip there), and may report its own background
+    /// paint of the clear: both carry an earlier sequence number than the
+    /// subtract that follows in the same batch, so the app's answer to the
+    /// Expose is processed after it.
+    fn repaint(&self, frame: Window, client: Window, old: Option<u32>) -> Result<(u32, u64), String> {
+        let c = &self.x.conn;
+        if let Some(old) = old {
+            let _ = c.damage_destroy(old);
+        }
+        let damage = c.generate_id().map_err(e)?;
+        c.damage_create(damage, frame, damage::ReportLevel::DELTA_RECTANGLES)
+            .map_err(e)?;
+        c.clear_area(true, client, 0, 0, 0, 0).map_err(e)?;
+        // Empty the object again: delta reports name only what is new to it.
+        let since = c
+            .damage_subtract(damage, x11rb::NONE, x11rb::NONE)
+            .map_err(e)?
+            .sequence_number();
+        c.flush().map_err(e)?;
+        Ok((damage, since))
     }
 
     /// Apply every pending Damage, map and configure event.
     fn pump(&self) -> Result<(), String> {
         self.x.conn.sync().map_err(e)?;
-        while let Some(event) = self.x.conn.poll_for_event().map_err(e)? {
+        while let Some((event, seq)) = self.x.conn.poll_for_event_with_sequence().map_err(e)? {
             let mut paint = self.paint.borrow_mut();
             match event {
                 Event::DamageNotify(d) => {
                     paint.on_damage(
                         d.drawable,
+                        d.damage,
+                        seq,
                         [
                             d.area.x as i32,
                             d.area.y as i32,
@@ -413,8 +541,6 @@ impl X11Capture {
                             d.area.height as i32,
                         ],
                     );
-                    // Re-arm: with a bounding-box level the next report comes only after a subtract.
-                    let _ = self.x.conn.damage_subtract(d.damage, x11rb::NONE, x11rb::NONE);
                 }
                 Event::MapNotify(m) => paint.on_map_change(m.window),
                 Event::UnmapNotify(u) => paint.on_map_change(u.window),
@@ -425,6 +551,18 @@ impl X11Capture {
                 }
                 _ => {}
             }
+        }
+        // A new or resized pixmap: the server repaints it and reports that
+        // like drawing, so the old Damage object no longer counts.
+        let stale = self.paint.borrow().needs_damage();
+        for frame in stale {
+            let Some((old, client)) = self.redirected.borrow().get(&frame).copied() else {
+                self.paint.borrow_mut().forget(frame);
+                continue;
+            };
+            let (damage, since) = self.repaint(frame, client, Some(old))?;
+            self.redirected.borrow_mut().insert(frame, (damage, client));
+            self.paint.borrow_mut().renew(frame, damage, since);
         }
         self.x.conn.flush().map_err(e)
     }
@@ -527,7 +665,7 @@ impl X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
-        for (w, damage) in self.redirected.borrow_mut().drain() {
+        for (w, (damage, _)) in self.redirected.borrow_mut().drain() {
             let _ = self.x.conn.damage_destroy(damage);
             let _ = self
                 .x
@@ -584,50 +722,45 @@ impl Capture for X11Capture {
 
 // ------------------------------------------------------------------ drive-mode input
 
-/// XTest input for drive mode only: it moves the user's pointer and goes to
-/// the focused window. Refuses while the user holds a modifier.
-pub struct XTestInput {
-    x: X11,
-}
-
-impl XTestInput {
-    pub fn new(x: X11) -> Result<XTestInput, String> {
-        x.conn
-            .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
-            .map_err(e)?
-            .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
-    }
-
-    fn user_holds_modifier(&self) -> Result<bool, String> {
-        let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
-        for sym in keysyms::MODIFIERS {
-            for (code, _) in self.x.keycodes_for(sym)? {
-                if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
+impl X11 {
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<(), String> {
-        self.x
-            .conn
-            .xtest_fake_input(kind, detail, 0, self.x.root, x, y, 0)
+        self.conn
+            .xtest_fake_input(kind, detail, 0, self.root, x, y, 0)
             .map_err(e)?;
         Ok(())
     }
 
-    fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
+    /// Put `keysym` in every column of `code` (0 empties it again).
+    fn set_keysym(&self, code: u8, per: u8, keysym: u32) -> Result<(), String> {
+        self.conn
+            .change_keyboard_mapping(1, code, per, &vec![keysym; per.max(1) as usize])
+            .map_err(e)?
+            .check()
+            .map_err(e)
+    }
+
+    /// One key through XTest. A keysym that is not on the keyboard borrows an
+    /// unused keycode, as xdotool does, for as long as it is down
+    /// (`borrowed`: keysym to keycode); its release gives the keycode back.
+    fn xtest_key(&self, borrowed: &mut HashMap<u32, u8>, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
             xproto::KEY_RELEASE_EVENT
         };
-        if let Some((code, shift)) = self.x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
+        if let Some(&code) = borrowed.get(&keysym) {
+            self.fake(kind, code, 0, 0)?;
+            if !press {
+                self.conn.sync().map_err(e)?;
+                let (_, per, _) = self.keyboard_map()?;
+                self.set_keysym(code, per, 0)?;
+                borrowed.remove(&keysym);
+            }
+            return Ok(());
+        }
+        if let Some((code, shift)) = self.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
             let shift_code = if shift {
-                self.x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
+                self.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
             } else {
                 None
             };
@@ -640,35 +773,129 @@ impl XTestInput {
             }
             return Ok(());
         }
-        // Not on the keyboard: borrow an unused keycode for this keysym, as
-        // xdotool does, and give it back after the release.
-        let (min, per, syms) = self.x.keyboard_map()?;
-        let per_n = per.max(1) as usize;
+        if !press {
+            // Neither on the keyboard nor borrowed: it is not down.
+            return Ok(());
+        }
+        let (min, per, syms) = self.keyboard_map()?;
         let spare = syms
-            .chunks(per_n)
+            .chunks(per.max(1) as usize)
             .enumerate()
             .rev()
             .find(|(_, c)| c.iter().all(|s| *s == 0))
             .map(|(i, _)| min + i as u8)
             .ok_or("bad_command: no free keycode for this character")?;
-        let set = |sym: u32| -> Result<(), String> {
-            self.x
-                .conn
-                .change_keyboard_mapping(1, spare, per, &vec![sym; per_n])
-                .map_err(e)?
-                .check()
-                .map_err(e)
-        };
-        if press {
-            set(keysym)?;
-            self.x.conn.sync().map_err(e)?;
-            self.fake(kind, spare, 0, 0)?;
-        } else {
-            self.fake(kind, spare, 0, 0)?;
-            self.x.conn.sync().map_err(e)?;
-            set(0)?;
+        self.set_keysym(spare, per, keysym)?;
+        borrowed.insert(keysym, spare);
+        self.conn.sync().map_err(e)?;
+        self.fake(kind, spare, 0, 0)
+    }
+
+    /// One drive-mode operation through XTest.
+    fn emit(&self, borrowed: &mut HashMap<u32, u8>, op: &Op) -> Result<(), String> {
+        match op {
+            Op::Motion { x, y } => self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16),
+            Op::Button { button, press } => {
+                let kind = if *press {
+                    xproto::BUTTON_PRESS_EVENT
+                } else {
+                    xproto::BUTTON_RELEASE_EVENT
+                };
+                self.fake(kind, keysyms::x_button(*button), 0, 0)
+            }
+            Op::Scroll { x_button, count } => {
+                for _ in 0..*count {
+                    self.fake(xproto::BUTTON_PRESS_EVENT, *x_button, 0, 0)?;
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, *x_button, 0, 0)?;
+                }
+                Ok(())
+            }
+            Op::Key { keysym, press } => self.xtest_key(borrowed, *keysym, *press),
+            Op::Sleep { ms } => {
+                self.conn.flush().map_err(e)?;
+                std::thread::sleep(std::time::Duration::from_millis(*ms));
+                Ok(())
+            }
         }
-        Ok(())
+    }
+}
+
+/// XTest input for drive mode only: it moves the user's pointer and goes to
+/// the focused window. Refuses while the user holds a modifier; tracks what
+/// the agent holds and lets go of it on a stop, a failed post and drop.
+/// In Private mode every point and every key must land on the bound app.
+pub struct XTestInput {
+    x: X11,
+    held: Held,
+    /// Keycodes lent to keysyms that are not on the keyboard while they are
+    /// down; emptied again on release and on drop.
+    borrowed_keycodes: HashMap<u32, u8>,
+    probe: ProcProbe,
+}
+
+impl XTestInput {
+    pub fn new(x: X11) -> Result<XTestInput, String> {
+        x.conn
+            .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+            .map_err(e)?
+            .ok_or("the X server lacks XTest")?;
+        Ok(XTestInput {
+            x,
+            held: Held::default(),
+            borrowed_keycodes: HashMap::new(),
+            probe: ProcProbe,
+        })
+    }
+
+    /// Refuses while the user holds Shift, Ctrl, Alt or Super; the modifiers
+    /// the agent holds itself (`hold control`) are left out.
+    fn user_holds_modifier(&self) -> Result<(), String> {
+        let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
+        let mut down = Vec::new();
+        for sym in keysyms::MODIFIERS {
+            if self
+                .x
+                .keycodes_for(sym)?
+                .into_iter()
+                .any(|(code, _)| keys[(code / 8) as usize] & (1 << (code % 8)) != 0)
+            {
+                down.push(sym);
+            }
+        }
+        input::modifier_guard(&|sym| down.contains(&sym), &keysyms::held_modifier_keysyms(&self.held))
+    }
+
+    /// Private mode: the whole batch stays on `target`'s windows, keys only
+    /// while it is in front. Checked before anything is sent.
+    fn require_on_target(&self, events: &[PlannedEvent], target: TargetBinding) -> Result<(), String> {
+        let (cx, cy) = self.x.pointer()?;
+        let keys_on_target = self.x.active_window_owner(&self.probe) == Some(target);
+        input::require_on_target(
+            events,
+            (cx as f64, cy as f64),
+            &|x, y| self.x.owner_at(x, y, &self.probe) == Some(target),
+            keys_on_target,
+        )
+    }
+
+    /// Send `events` (release events) best effort, forget what was held and
+    /// report its names; the first error is returned after trying all.
+    fn release_with(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        self.held.clear();
+        let mut first = None;
+        for op in input::ops(&events)? {
+            if let Err(err) = self.x.emit(&mut self.borrowed_keycodes, &op) {
+                first.get_or_insert(err);
+            }
+        }
+        if let Err(err) = self.x.conn.sync() {
+            first.get_or_insert(e(err));
+        }
+        match first {
+            Some(err) => Err(format!("input: {err}")),
+            None => Ok(names),
+        }
     }
 }
 
@@ -686,54 +913,176 @@ impl Input for XTestInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        if self.user_holds_modifier()? {
-            return Err("bad_command: the user holds a modifier key".into());
+        self.user_holds_modifier()?;
+        if let Some(t) = target {
+            self.require_on_target(events, t)?;
         }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
+        let XTestInput {
+            x,
+            held,
+            borrowed_keycodes,
+            ..
+        } = self;
+        let sent = input::drive_events(events, held, &mut |op| x.emit(borrowed_keycodes, op), &mut |ms| {
+            let _ = x.conn.flush();
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        });
+        let synced = x.conn.sync().map_err(e);
+        sent?;
+        synced?;
+        Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let events = self.held.release_events();
+        self.release_with(events)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let events = self.held.let_go_events();
+        self.release_with(events)
+    }
+}
+
+impl Drop for XTestInput {
+    fn drop(&mut self) {
+        let _ = self.let_go();
+        // A release that failed leaves a keycode lent: empty it anyway.
+        if !self.borrowed_keycodes.is_empty()
+            && let Ok((_, per, _)) = self.x.keyboard_map()
+        {
+            for (_, code) in self.borrowed_keycodes.drain() {
+                let _ = self.x.set_keysym(code, per, 0);
             }
         }
-        self.x.conn.sync().map_err(e)?;
-        Ok("hid-events")
+        let _ = self.x.conn.sync();
     }
 }
 
 // ------------------------------------------------------------------ monitor
 
-/// Start the XInput2 raw-event monitor on its own connection and thread.
+/// The push-to-talk chord: modifiers that must all be down (each a group of
+/// keysyms, either side counts) plus one key. Default Ctrl+Space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PttChord {
+    pub modifiers: Vec<Vec<u32>>,
+    pub key: u32,
+}
+
+impl Default for PttChord {
+    fn default() -> PttChord {
+        PttChord {
+            modifiers: vec![vec![0xffe3, 0xffe4]],
+            key: 0x20,
+        }
+    }
+}
+
+impl PttChord {
+    /// "ctrl+space", "super+shift+f9": modifiers first, then one key that is
+    /// no modifier. A left-side name ("ctrl") also takes the right key.
+    pub fn parse(chord: &str) -> Result<PttChord, String> {
+        let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
+        let (key, mods) = parts.split_last().ok_or("empty push-to-talk chord")?;
+        if key.is_empty() || keysyms::modifier_keysym(key).is_some() {
+            return Err(format!("push-to-talk chord needs a key that is no modifier: {chord}"));
+        }
+        let key = keysyms::keysym(key)?;
+        let mut modifiers: Vec<Vec<u32>> = Vec::new();
+        for m in mods {
+            let sym = match m.to_ascii_lowercase().as_str() {
+                "logo" | "meta" => 0xffeb,
+                _ => keysyms::modifier_keysym(m).ok_or_else(|| format!("not a modifier: {m}"))?,
+            };
+            // Left keysyms are odd (Shift_L 0xffe1, Control_L 0xffe3, ...).
+            let group = if sym % 2 == 1 { vec![sym, sym + 1] } else { vec![sym] };
+            if !modifiers.contains(&group) {
+                modifiers.push(group);
+            }
+        }
+        Ok(PttChord { modifiers, key })
+    }
+}
+
+/// Push-to-talk from the user's raw keys (keycodes). The mic may only run
+/// while the whole chord is down, so letting go of any part ends it.
+/// Pure: the XInput2 thread feeds it only keys from real (non-XTest) devices.
+#[derive(Debug, Default)]
+pub struct PttTracker {
+    modifiers: Vec<Vec<u32>>,
+    key: Vec<u32>,
+    down: HashSet<u32>,
+    active: bool,
+}
+
+impl PttTracker {
+    /// `modifiers`: keycode groups, one of each must be down; `key`: the
+    /// keycodes of the chord's key.
+    pub fn new(modifiers: Vec<Vec<u32>>, key: Vec<u32>) -> PttTracker {
+        PttTracker {
+            modifiers,
+            key,
+            ..PttTracker::default()
+        }
+    }
+
+    fn chord_down(&self) -> bool {
+        !self.key.is_empty()
+            && self.key.iter().any(|k| self.down.contains(k))
+            && self.modifiers.iter().all(|g| g.iter().any(|k| self.down.contains(k)))
+    }
+
+    /// One raw key press or release of the user's.
+    pub fn on_key(&mut self, keycode: u32, press: bool) -> Option<monitor::Signal> {
+        if press {
+            self.down.insert(keycode);
+            if !self.active && self.key.contains(&keycode) && self.chord_down() {
+                self.active = true;
+                return Some(monitor::Signal::PttDown);
+            }
+        } else {
+            self.down.remove(&keycode);
+            if self.active && !self.chord_down() {
+                self.active = false;
+                return Some(monitor::Signal::PttUp);
+            }
+        }
+        None
+    }
+}
+
+/// Start the XInput2 raw-event monitor with the default push-to-talk chord.
 pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
+    start_monitor_with(tx, &PttChord::default())
+}
+
+/// Start the XInput2 raw-event monitor on its own connection and thread:
+/// every user event for Esc twice and takeover, and `ptt` as
+/// `Signal::PttDown` / `PttUp`. Keys from XTest devices (the agent's own)
+/// never trigger push-to-talk.
+pub fn start_monitor_with(tx: Sender<monitor::Signal>, ptt: &PttChord) -> Result<(), String> {
     let x = X11::connect()?;
     let v = x.conn.xinput_xi_query_version(2, 2).map_err(e)?.reply().map_err(e)?;
     if (v.major_version, v.minor_version) < (2, 0) {
         return Err("the X server lacks XInput 2".into());
     }
-    let escape: Vec<u32> = x
-        .keycodes_for(keysyms::ESCAPE)?
-        .into_iter()
-        .map(|(c, _)| c as u32)
-        .collect();
+    let codes = |sym: u32| -> Result<Vec<u32>, String> {
+        Ok(x.keycodes_for(sym)?.into_iter().map(|(c, _)| c as u32).collect())
+    };
+    let escape = codes(keysyms::ESCAPE)?;
+    let mut ptt_codes = Vec::new();
+    for group in &ptt.modifiers {
+        let mut g = Vec::new();
+        for sym in group {
+            g.extend(codes(*sym)?);
+        }
+        ptt_codes.push(g);
+    }
+    let mut tracker = PttTracker::new(ptt_codes, codes(ptt.key)?);
     let devices = x
         .conn
         .xinput_xi_query_device(0u16)
@@ -779,14 +1128,79 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
                     }
                     _ => None,
                 };
-                if let Some((kind, detail, source)) = raw
-                    && let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t)
+                let Some((kind, detail, source)) = raw else { continue };
+                if let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t)
                     && tx.send(monitor::Signal::User(u)).is_err()
                 {
                     return; // the session ended
+                }
+                let press = match kind {
+                    monitor::XI_RAW_KEY_PRESS => true,
+                    monitor::XI_RAW_KEY_RELEASE => false,
+                    _ => continue,
+                };
+                if !xtest.contains(&source)
+                    && let Some(signal) = tracker.on_key(detail, press)
+                    && tx.send(signal).is_err()
+                {
+                    return;
                 }
             }
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monitor::Signal;
+
+    #[test]
+    fn chords_parse_with_either_side_of_each_modifier() {
+        assert_eq!(PttChord::parse("ctrl+space"), Ok(PttChord::default()));
+        assert_eq!(PttChord::parse(" Control + Space "), Ok(PttChord::default()));
+        assert_eq!(
+            PttChord::parse("super+shift+f9"),
+            Ok(PttChord {
+                modifiers: vec![vec![0xffeb, 0xffec], vec![0xffe1, 0xffe2]],
+                key: 0xffc6,
+            })
+        );
+        assert_eq!(
+            PttChord::parse("rightcontrol+a").map(|c| c.modifiers),
+            Ok(vec![vec![0xffe4]])
+        );
+        assert_eq!(PttChord::parse("f8").map(|c| c.modifiers), Ok(vec![]));
+        assert!(PttChord::parse("ctrl").is_err(), "a modifier alone is no chord");
+        assert!(PttChord::parse("ctrl+").is_err());
+        assert!(PttChord::parse("a+space").is_err(), "a is no modifier");
+        assert!(PttChord::parse("ctrl+hyperkey").is_err());
+    }
+
+    #[test]
+    fn ptt_runs_only_while_the_whole_chord_is_down() {
+        // ctrl is keycode 37 or 105, space 65.
+        let mut p = PttTracker::new(vec![vec![37, 105]], vec![65]);
+        assert_eq!(p.on_key(65, true), None, "space alone");
+        assert_eq!(p.on_key(65, false), None);
+        assert_eq!(p.on_key(37, true), None);
+        assert_eq!(p.on_key(65, true), Some(Signal::PttDown));
+        assert_eq!(p.on_key(65, true), None, "auto-repeat is no second start");
+        assert_eq!(p.on_key(38, true), None, "another key changes nothing");
+        assert_eq!(p.on_key(38, false), None);
+        assert_eq!(p.on_key(37, false), Some(Signal::PttUp), "letting go of ctrl ends it");
+        assert_eq!(p.on_key(65, false), None, "reported once");
+        // The right ctrl counts too; space released first ends it.
+        assert_eq!(p.on_key(105, true), None);
+        assert_eq!(p.on_key(65, true), Some(Signal::PttDown));
+        assert_eq!(p.on_key(65, false), Some(Signal::PttUp));
+        // Ctrl pressed after space does not start it: the key must come last.
+        let mut p = PttTracker::new(vec![vec![37]], vec![65]);
+        assert_eq!(p.on_key(65, true), None);
+        assert_eq!(p.on_key(37, true), None);
+        // A key missing from the keyboard map never fires.
+        let mut none = PttTracker::new(vec![], vec![]);
+        assert_eq!(none.on_key(65, true), None);
+    }
 }

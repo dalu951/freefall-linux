@@ -10,6 +10,10 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
+  cohere:transcribe-2-nano, cohere:transcribe-2
+                          Cohere Transcribe 2 on this computer, GPU when CUDA works
+                          (audio/cohere_speech.py; `freefall serve` picks one by
+                          itself when no stt is set and it fits the free VRAM)
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"

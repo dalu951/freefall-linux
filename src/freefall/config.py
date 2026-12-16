@@ -12,6 +12,8 @@ works without the key touching disk.
 
 from __future__ import annotations
 
+import math
+
 import ipaddress
 import os
 import sys
@@ -82,6 +84,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "risk_image",
+        "risk_level",
+        "preauth_max",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -200,6 +204,18 @@ class Config:
     # and the risky-name floor (send, delete, pay, credentials) still apply.
     # "always": every risk question carries the screenshot.
     risk_image: str = "auto"
+    # Risk tolerance (docs: safety/gate.py). "normal": as described above.
+    # "careful": also asks on a middle score and when the decider fails or
+    # times out, always sends the screenshot, never takes the fast path.
+    # "relaxed": normal, plus no decider call for `press #N` on a named tab,
+    # disclosure triangle, menu bar item or pop-up button. No level lowers the
+    # deny rules, the send/delete shortcuts or the risky-name floor.
+    risk_level: str = "normal"
+    # Ceiling for pre-authorized purchases ("Kauf ... bei Amazon, bis 20 €",
+    # safety/preauth.py), in units of the matched currency: the effective cap
+    # is min(the task's cap, this); a higher price always asks. 0 turns
+    # pre-authorization off.
+    preauth_max: float = 25.0
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -226,6 +242,10 @@ class Config:
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
     partial_every_s: float = 1.0
+    # Set by load_config, not by you: True when no config file, FREEFALL_STT
+    # or --stt chose `stt`. `freefall serve` may then pick an on-device engine
+    # (audio/local_speech.auto_stt). An explicit stt always wins.
+    stt_auto: bool = False
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
@@ -337,6 +357,10 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
     if key == "risk_image" and value not in ("auto", "always"):
         raise ValueError(f"config 'risk_image' must be auto or always, got {value!r}")
+    if key == "preauth_max" and not (math.isfinite(value) and 0 <= value <= 100000):
+        raise ValueError(f"config 'preauth_max' must be a number from 0 to 100000, got {value!r}")
+    if key == "risk_level" and value not in ("careful", "normal", "relaxed"):
+        raise ValueError(f"config 'risk_level' must be careful, normal or relaxed, got {value!r}")
     return value
 
 
@@ -413,6 +437,7 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
+    stt_chosen = False
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():
@@ -422,6 +447,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
+            stt_chosen = stt_chosen or "stt" in data
             _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
@@ -435,6 +461,9 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    cfg.stt_auto = not (
+        stt_chosen or os.environ.get("FREEFALL_STT") is not None or (overrides or {}).get("stt") is not None
+    )
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():

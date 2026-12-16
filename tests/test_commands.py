@@ -90,3 +90,15 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_leaked_tool_call_blocks_are_not_commands():
+    from freefall.commands import Command, parse_all
+
+    text = (
+        "type \"rechner\"<tool_call>\n<function=execs>\n<parameter=command>\nbash -c 'echo x > /tmp/y'\n"
+        "</parameter>\n</function>\n</tool_call>\npress return<|im_end|>\n"
+    )
+    cmds = [p for p in parse_all(text, width=1280, height=720) if isinstance(p, Command)]
+    assert [c.raw for c in cmds] == ['type "rechner"', "press return"]
+    assert cmds[0].args["text"] == "rechner"

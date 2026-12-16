@@ -122,35 +122,53 @@ impl Canvas {
         n * (y2 - y1) as usize
     }
 
-    /// Box-average down by an integer factor so the width is at most `max_w`.
-    pub fn fit_width(self, max_w: u32) -> Canvas {
-        if self.width <= max_w || max_w == 0 {
+    /// Area-average down so the long edge is at most `max_edge` (aspect
+    /// kept, never upscaled). Fractional factors are fine: every output pixel
+    /// is the weighted mean of the source pixels it covers.
+    pub fn fit_long_edge(self, max_edge: u32) -> Canvas {
+        let long = self.width.max(self.height);
+        if long <= max_edge || max_edge == 0 {
             return self;
         }
-        let k = self.width.div_ceil(max_w) as usize;
-        let (w, h) = (self.width as usize / k, self.height as usize / k);
-        let mut rgb = vec![0u8; w * h * 3];
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = [0u32; 3];
-                for yy in 0..k {
-                    let row = (y * k + yy) * self.width as usize;
-                    for xx in 0..k {
-                        let p = (row + x * k + xx) * 3;
-                        for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
-                            *s += *v as u32;
-                        }
+        let s = max_edge as f64 / long as f64;
+        let w = ((self.width as f64 * s).round() as u32).max(1);
+        let h = ((self.height as f64 * s).round() as u32).max(1);
+        // Horizontal pass into f32 rows, then vertical.
+        let xs = spans(self.width, w);
+        let ys = spans(self.height, h);
+        let sw = self.width as usize;
+        let mut tmp = vec![0f32; w as usize * self.height as usize * 3];
+        for y in 0..self.height as usize {
+            let row = &self.rgb[y * sw * 3..(y + 1) * sw * 3];
+            for (x, span) in xs.iter().enumerate() {
+                let mut acc = [0f32; 3];
+                for &(i, wt) in span {
+                    for c in 0..3 {
+                        acc[c] += row[i * 3 + c] as f32 * wt;
                     }
                 }
-                let d = (y * w + x) * 3;
-                for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
-                    *out = (s / (k * k) as u32) as u8;
+                tmp[(y * w as usize + x) * 3..][..3].copy_from_slice(&acc);
+            }
+        }
+        let mut rgb = vec![0u8; w as usize * h as usize * 3];
+        for (y, span) in ys.iter().enumerate() {
+            for x in 0..w as usize {
+                let mut acc = [0f32; 3];
+                for &(j, wt) in span {
+                    let p = (j * w as usize + x) * 3;
+                    for c in 0..3 {
+                        acc[c] += tmp[p + c] * wt;
+                    }
+                }
+                let d = (y * w as usize + x) * 3;
+                for c in 0..3 {
+                    rgb[d + c] = acc[c].round().clamp(0.0, 255.0) as u8;
                 }
             }
         }
         Canvas {
-            width: w as u32,
-            height: h as u32,
+            width: w,
+            height: h,
             rgb,
         }
     }
@@ -177,8 +195,41 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
-/// Frames wider than this are scaled down before encoding.
-pub const MAX_FRAME_WIDTH: u32 = 1920;
+/// Source pixel indices and weights (summing to 1) for each of `dst`
+/// output pixels along an axis of `src` pixels.
+fn spans(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
+    let scale = src as f64 / dst as f64;
+    (0..dst)
+        .map(|o| {
+            let (a, b) = (o as f64 * scale, (o + 1) as f64 * scale);
+            let mut v = Vec::new();
+            let mut i = a.floor() as usize;
+            while (i as f64) < b && i < src as usize {
+                let cover = (b.min((i + 1) as f64) - a.max(i as f64)) / scale;
+                if cover > 0.0 {
+                    v.push((i, cover as f32));
+                }
+                i += 1;
+            }
+            v
+        })
+        .collect()
+}
+
+/// Frames are scaled down so the long edge is at most this before encoding:
+/// the brain's own `max_edge` default. A vision model's prefill grows with
+/// the pixels; on a self-hosted Qwen4-35B-A3B a 1920 px frame took 5.3 s,
+/// 1280 px 1.7 s, and 1280 px hit targets best in our benchmark.
+/// `FREEFALL_MAX_EDGE` (320 to 3840) overrides it.
+pub const MAX_FRAME_EDGE: u32 = 1280;
+
+pub fn max_frame_edge() -> u32 {
+    std::env::var("FREEFALL_MAX_EDGE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| (320..=3840).contains(v))
+        .unwrap_or(MAX_FRAME_EDGE)
+}
 pub const JPEG_QUALITY: u8 = 70;
 
 #[cfg(test)]
@@ -246,10 +297,36 @@ mod tests {
     }
 
     #[test]
+    fn fractional_downscale_keeps_aspect_and_averages() {
+        // 1920x1080 -> 1280x720, a 3:2 factor no integer box can do.
+        let mut c = Canvas::black(6, 3);
+        for x in 0..6 {
+            for y in 0..3 {
+                c.rgb[(y * 6 + x) * 3] = if x < 3 { 0 } else { 240 };
+            }
+        }
+        let s = c.fit_long_edge(4);
+        assert_eq!((s.width, s.height), (4, 2));
+        let red: Vec<u8> = (0..4).map(|x| s.rgb[x * 3]).collect();
+        assert_eq!(red, vec![0, 0, 240, 240], "the edge falls between pixels 1 and 2");
+        let big = Canvas::black(1920, 1080).fit_long_edge(1280);
+        assert_eq!((big.width, big.height), (1280, 720));
+        let tall = Canvas::black(1080, 1920).fit_long_edge(1280);
+        assert_eq!((tall.width, tall.height), (720, 1280));
+        let same = Canvas::black(800, 600).fit_long_edge(1280);
+        assert_eq!((same.width, same.height), (800, 600), "never upscaled");
+        // Weights along an axis sum to 1.
+        for span in spans(1920, 1280) {
+            let sum: f32 = span.iter().map(|(_, w)| w).sum();
+            assert!((sum - 1.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn downscales_and_encodes_jpeg() {
         let mut c = Canvas::black(8, 4);
         c.rgb.iter_mut().step_by(3).for_each(|r| *r = 200);
-        let small = c.fit_width(4);
+        let small = c.fit_long_edge(4);
         assert_eq!((small.width, small.height, small.rgb[0]), (4, 2, 200));
         let jpeg = small.jpeg(JPEG_QUALITY).unwrap();
         assert_eq!(&jpeg[..2], &[0xff, 0xd8]);

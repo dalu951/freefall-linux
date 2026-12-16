@@ -615,6 +615,10 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+# Special tokens of chat templates, never part of a command.
+TEMPLATE_TOKENS = re.compile(r"<\|(?:im_start|im_end|endoftext|eot_id|end)\|>")
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -631,6 +635,30 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    in_tool_call: bool = False
+
+    def _drop_template(self, line: str) -> str:
+        """Drop chat-template text some open models leak into plain output
+        (Qwen: `<tool_call>` blocks with an invented shell call, `<|im_end|>`).
+        It is never a command: without this, `type "x"<tool_call>` typed the
+        quotes and the tag, and the block's lines read as prose."""
+        out = ""
+        while line:
+            if self.in_tool_call:
+                end = line.find("</tool_call>")
+                if end < 0:
+                    return out
+                self.in_tool_call = False
+                line = line[end + len("</tool_call>") :]
+                continue
+            start = line.find("<tool_call>")
+            if start < 0:
+                out += line
+                break
+            out += line[:start]
+            self.in_tool_call = True
+            line = line[start + len("<tool_call>") :]
+        return TEMPLATE_TOKENS.sub("", out)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -653,7 +681,10 @@ class LineParser:
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
+        line = self._drop_template(line)
         stripped = line.strip()
+        if not stripped:
+            return []
         if stripped.startswith("```"):
             self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()

@@ -56,6 +56,11 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Frame mappings kept, as runs of consecutive frames with the same mapping
+/// (`first_seq`, `last_seq`, mapping). A command names the frame the model
+/// saw; with a slow model many frames go out meanwhile, and a per-frame
+/// window of 16 lost that frame (`no_frame_mapping`) although its mapping
+/// was still the current one.
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 /// Agent voice frames kept for playback; the oldest go first, so a stalled
@@ -72,7 +77,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
-    frames: VecDeque<(u32, Mapping)>,
+    frames: VecDeque<(u32, u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -257,13 +262,14 @@ impl<T: Transport> Client<T> {
             windows: plan.windows,
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
-            seq,
-            Mapping {
-                region: plan.region,
-                frame: size,
-            },
-        ));
+        let mapping = Mapping {
+            region: plan.region,
+            frame: size,
+        };
+        match self.frames.back_mut() {
+            Some((_, last, m)) if *m == mapping && *last + 1 == seq => *last = seq,
+            _ => self.frames.push_back((seq, seq, mapping)),
+        }
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
@@ -393,7 +399,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, _, m)| *m)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -479,8 +485,8 @@ impl<T: Transport> Client<T> {
         let mapping = self
             .frames
             .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
+            .find(|(first, last, _)| (*first..=*last).contains(&seq))
+            .map(|(_, _, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
@@ -633,7 +639,7 @@ impl<T: Transport> Client<T> {
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let m = self.frames.back().map(|(_, _, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {

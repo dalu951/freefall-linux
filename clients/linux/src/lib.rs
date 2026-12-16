@@ -32,6 +32,7 @@ pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+pub mod launcher;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;

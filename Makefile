@@ -18,6 +18,9 @@ help:
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
+	@echo "make linux-gui   build and start the Linux client with its GTK window (libgtk-4-dev)"
+	@echo "make linux-test-full  Linux client clippy and tests with all features, then e2e-linux"
+	@echo "make deb-linux   .scratch/deb/Freefall-linux-amd64.deb (and appimage-linux for the AppImage)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -72,7 +75,8 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux \
+	linux-gui linux-test-full deb-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -128,6 +132,26 @@ e2e-linux: venv
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
+
+# Linux x86_64 only: builds .scratch/deb/Freefall-linux-amd64.deb (no sudo). Never publishes.
+deb-linux:
+	clients/linux/packaging/build-deb.sh
+
+# The Linux client's features: PipeWire capture, plus the GTK window (needs
+# libgtk-4-dev) once clients/linux/Cargo.toml has the gui feature.
+LINUX_FEATURES ?= $(if $(shell sed -n '/^\[features\]/,/^\[/p' clients/linux/Cargo.toml | grep '^gui *='),pipewire$(COMMA)gui,pipewire)
+COMMA := ,
+
+# Linux only: the client with its window, built and started (dry-run by default).
+linux-gui:
+	cargo build --locked --manifest-path $(CLIENTS) -p freefall-linux --features pipewire,gui
+	clients/target/debug/freefall-linux
+
+# Linux only: clippy and every Linux client test with all Linux features, then e2e-linux.
+linux-test-full: venv
+	cargo clippy --locked --manifest-path $(CLIENTS) -p freefall-linux --features $(LINUX_FEATURES) --all-targets -- -D warnings
+	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux --features $(LINUX_FEATURES)
+	@$(MAKE) --no-print-directory e2e-linux
 
 test-macos:
 	app/scripts/test.sh

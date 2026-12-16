@@ -1,10 +1,13 @@
 #!/bin/sh
-# Freefall AppImage entry point.
+# Freefall entry point, for the AppImage and the .deb (/opt/freefall).
 #
+#   Freefall.AppImage                  the window (GUI builds): it starts and
+#                                      stops the bundled brain by itself
 #   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8765 if
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage doctor [flags]   the brain's doctor (keys, models, fixes)
 #
 # Client flags: freefall-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -13,9 +16,15 @@ HERE="$(dirname "$(readlink -f "$0")")"
 PY="$HERE/python/bin/python3"
 CLIENT="$HERE/usr/bin/freefall-linux"
 export PYTHONNOUSERSITE=1
+# The client manages this brain itself (brain_proc.rs): use it or nothing.
+export FREEFALL_BRAIN_PYTHON="$PY"
+
+cli() { # the brain's own CLI: serve, doctor, ...
+  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' "$@"
+}
 
 brain() {
-  exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"
+  cli serve --host 127.0.0.1 "$@"
 }
 
 listening() {
@@ -25,7 +34,13 @@ listening() {
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; exec "$CLIENT" "$@" ;;
+  doctor) shift; cli doctor "$@" ;;
 esac
+
+# No arguments and a client with a window: the window owns the brain.
+if [ "$#" -eq 0 ] && grep -qx gui "$HERE/usr/share/freefall/features" 2>/dev/null; then
+  exec "$CLIENT"
+fi
 
 if listening; then
   exec "$CLIENT" "$@"

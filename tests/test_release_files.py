@@ -53,7 +53,14 @@ def test_the_linux_only_release_passes(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "extra", ["freefall-logo-light.png", "freefall-hook-talk-small.gif", "build.log", "Freefall.dmg", "freefall_0.2.0_amd64.deb"]
+    "extra",
+    [
+        "freefall-logo-light.png",
+        "freefall-hook-talk-small.gif",
+        "build.log",
+        "Freefall.dmg",
+        "freefall_0.2.0_amd64.deb",
+    ],
 )
 def test_any_other_file_fails(tmp_path, extra):
     dist = make(tmp_path / "dist", RELEASE + [extra])

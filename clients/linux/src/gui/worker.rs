@@ -9,12 +9,16 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::audio::AudioCapture;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::audio::{AudioCapture, AudioPlayback};
+use crate::voice_session::{VoiceEvent, VoiceSession};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use freefall_client_core::runner::FAKE_TARGET;
-use freefall_client_core::safety::ConfirmPolicy;
+use freefall_client_core::safety::{ConfirmPolicy, Decision};
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 
@@ -34,6 +38,8 @@ pub struct SessionConfig {
     pub key_envs: Vec<String>,
     /// Fake backends: nothing on this computer is captured or touched.
     pub demo: bool,
+    /// Play the agent's voice (opt-in).
+    pub speak: bool,
 }
 
 #[derive(Debug)]
@@ -75,10 +81,56 @@ pub fn spawn(cfg: SessionConfig, rx: Receiver<ToWorker>, tx: Sender<FromWorker>)
 
 struct Session {
     client: Client<WsTransport>,
+    /// Push-to-talk and voice out; None without a recorder.
+    voice: Option<VoiceSession<Mic, Speaker>>,
+    /// Push-to-talk keys from the stop monitor (X11 chord, portal shortcut).
+    ptt: crate::PttQueue,
+    /// The Wayland shortcut session and the like: dropped with the session.
+    _keep_alive: crate::KeepAlive,
     working: bool,
     last_frame: Instant,
     asked: Option<String>,
     seen: [usize; 4],
+}
+
+/// The microphone, reporting the level of each chunk for the meter.
+struct Mic {
+    inner: Box<dyn AudioCapture>,
+    level: Rc<Cell<f32>>,
+}
+
+impl AudioCapture for Mic {
+    fn start(&mut self) -> Result<(), String> {
+        self.inner.start()
+    }
+    fn read_chunk(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        let c = self.inner.read_chunk(timeout)?;
+        if let Some(c) = &c {
+            self.level.set(crate::audio::meter_level(c));
+        }
+        Ok(c)
+    }
+    fn stop(&mut self) -> Vec<Vec<u8>> {
+        self.level.set(0.0);
+        self.inner.stop()
+    }
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+    fn capped(&self) -> bool {
+        self.inner.capped()
+    }
+}
+
+struct Speaker(Box<dyn AudioPlayback>);
+
+impl AudioPlayback for Speaker {
+    fn play(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.0.play(pcm)
+    }
+    fn mute_and_drain(&mut self) {
+        self.0.mute_and_drain()
+    }
 }
 
 struct Worker {
@@ -86,8 +138,8 @@ struct Worker {
     tx: Sender<FromWorker>,
     brain: Option<BrainProcess>,
     session: Option<Session>,
-    mic: Option<Box<dyn AudioCapture>>,
-    talking: bool,
+    level: Rc<Cell<f32>>,
+    last_level: f32,
 }
 
 impl Worker {
@@ -97,8 +149,8 @@ impl Worker {
             tx,
             brain: None,
             session: None,
-            mic: None,
-            talking: false,
+            level: Rc::new(Cell::new(0.0)),
+            last_level: 0.0,
         }
     }
 
@@ -189,9 +241,12 @@ impl Worker {
                 self.note(if approved { "You approved." } else { "Denied." });
             }
             ToWorker::Stop => {
-                self.close_mic(false);
                 if let Some(mut s) = self.session.take() {
-                    match s.client.stop() {
+                    let stopped = match s.voice.as_mut() {
+                        Some(v) => v.stop(&mut s.client),
+                        None => s.client.stop(),
+                    };
+                    match stopped {
                         Ok(released) if !released.is_empty() => {
                             self.note(format!("Stopped; released {}", released.join(", ")));
                         }
@@ -209,19 +264,26 @@ impl Worker {
                     Ok(())
                 });
             }
-            ToWorker::StartMic => self.open_mic(),
-            ToWorker::StopMic => self.close_mic(true),
-            ToWorker::StartLive => {
-                if self.session.is_none() && !self.connect() {
+            ToWorker::StartMic => self.ptt_down(),
+            ToWorker::StopMic => self.ptt_up(),
+            ToWorker::StartLive | ToWorker::StopLive => {
+                let on = matches!(cmd, ToWorker::StartLive);
+                if on && self.session.is_none() && !self.connect() {
                     return true;
                 }
-                if self.with_session(|s| s.client.start_live(false)).is_ok() {
-                    self.open_mic();
+                let speak = self.cfg.speak;
+                let r = self.session.as_mut().map(|s| match s.voice.as_mut() {
+                    Some(v) => v.set_live(&mut s.client, on, speak),
+                    None if on => Err("live voice needs a microphone".to_string()),
+                    None => s.client.stop_live(),
+                });
+                if let Some(Err(e)) = r {
+                    // A refusal (voice stays local, no mic) is a note, not a lost brain.
+                    self.note(e);
+                    if on {
+                        self.ui(UiEvent::StopLive);
+                    }
                 }
-            }
-            ToWorker::StopLive => {
-                self.close_mic(false);
-                let _ = self.with_session(|s| s.client.stop_live());
             }
             ToWorker::RestartBrain => {
                 self.end_session();
@@ -252,7 +314,6 @@ impl Worker {
     }
 
     fn lost(&mut self, why: String) {
-        self.close_mic(false);
         self.end_session();
         self.ui(UiEvent::BrainLost(why));
     }
@@ -320,18 +381,25 @@ impl Worker {
         cc.drive_consent = self.cfg.mode == Mode::Drive && self.cfg.drive_consent;
         // The window asks; the session denies on its own timer too.
         cc.confirm = ConfirmPolicy::Ask;
-        cc.live = mic().is_some();
-        let (backends, target, monitor) = if self.cfg.demo {
+        let mic = mic().map(|inner| Mic {
+            inner,
+            level: self.level.clone(),
+        });
+        let speaker = if self.cfg.speak { speaker() } else { None };
+        cc.live = mic.is_some();
+        cc.voice_out = mic.is_some() && speaker.is_some();
+        let (backends, target, monitor, keep_alive) = if self.cfg.demo {
             let target = self.cfg.private.as_ref().map(|_| FAKE_TARGET);
             (
                 fakes::backends(target).0,
                 target,
                 crate::monitor::ChannelMonitor::idle(),
+                crate::KeepAlive::new(),
             )
         } else {
             let real = crate::real_backends(self.cfg.mode, self.cfg.private.as_deref())?;
             let monitor = crate::require_monitor(self.cfg.mode, real.monitor)?;
-            (real.backends, real.target, monitor)
+            (real.backends, real.target, monitor, real.keep_alive)
         };
         if let Some(name) = &self.cfg.private {
             cc.scope = CaptureScope::Private {
@@ -342,11 +410,21 @@ impl Worker {
         }
         let t = WsTransport::connect(&url, CONNECT)?;
         let mut client = Client::new(cc, t, backends);
-        client.set_user_monitor(crate::user_monitor(monitor));
+        let (poll, ptt) = crate::split_monitor(monitor);
+        client.set_user_monitor(poll);
+        if !self.cfg.demo {
+            match crate::AppLauncher::desktop() {
+                Ok(l) => client.set_launcher(Box::new(l)),
+                Err(e) => self.note(format!("Opening apps is off: {e}")),
+            }
+        }
         let created = client.start(CONNECT)?;
         self.note(format!("Connected to {} ({})", created.brain, self.cfg.mode.as_str()));
         Ok(Session {
             client,
+            voice: mic.map(|m| VoiceSession::new(m, speaker.map(Speaker))),
+            ptt,
+            _keep_alive: keep_alive,
             working: false,
             last_frame: Instant::now(),
             asked: None,
@@ -354,57 +432,78 @@ impl Worker {
         })
     }
 
-    fn open_mic(&mut self) {
+    fn ptt_down(&mut self) {
         if self.session.is_none() && !self.connect() {
             // No session, no stream: let the window drop the held state.
             self.ui(UiEvent::PttUp);
             return;
         }
-        let Some(mut m) = mic() else {
-            self.note("No microphone recorder found (PipeWire, pw-record, parecord or arecord).");
+        let r = self.session.as_mut().map(|s| match s.voice.as_mut() {
+            Some(v) => v.ptt_down(&mut s.client),
+            None => Err("no microphone recorder found (PipeWire, pw-record, parecord or arecord)".into()),
+        });
+        if let Some(Err(e)) = r {
+            self.note(format!("Push-to-talk: {e}"));
             self.ui(UiEvent::PttUp);
-            return;
-        };
-        match m.start() {
-            Ok(()) => {
-                self.mic = Some(m);
-                self.talking = true;
-            }
-            Err(e) => {
-                self.note(format!("Microphone: {e}"));
-                self.ui(UiEvent::PttUp);
-            }
         }
     }
 
-    /// Close the mic; `send_end` sends the tail and `input.audio.end`.
-    fn close_mic(&mut self, send_end: bool) {
-        let Some(mut m) = self.mic.take() else { return };
-        let tail = m.stop();
-        self.talking = false;
-        let _ = self.tx.send(FromWorker::Level(0.0));
-        if send_end {
-            let _ = self.with_session(|s| {
-                for chunk in &tail {
-                    s.client.send_audio_chunk(chunk)?;
-                }
+    fn ptt_up(&mut self) {
+        let mut sent = None;
+        let r = self.with_session(|s| {
+            let Some(v) = s.voice.as_mut() else { return Ok(()) };
+            if v.is_talking() {
+                // The brain plans from the screen as it is when you stop talking.
                 s.client.capture_once()?;
                 s.last_frame = Instant::now();
-                s.client.send_audio_end()?;
+            }
+            sent = v.ptt_up(&mut s.client)?;
+            if sent.is_some() {
                 s.working = true;
-                Ok(())
-            });
+            }
+            Ok(())
+        });
+        if r.is_ok() {
+            self.voice_event(sent);
+        }
+    }
+
+    fn voice_event(&mut self, ev: Option<VoiceEvent>) {
+        match ev {
+            Some(VoiceEvent::Sent { bytes }) => self.note(format!("You spoke ({:.1} s).", seconds(bytes))),
+            Some(VoiceEvent::Capped { bytes }) => {
+                self.note(format!(
+                    "Push-to-talk reached its limit ({:.0} s) and was sent.",
+                    seconds(bytes)
+                ));
+                self.ui(UiEvent::PttUp);
+            }
+            Some(VoiceEvent::Dropped { .. }) => {
+                self.note("Recording dropped (stop or takeover).");
+                self.ui(UiEvent::PttUp);
+            }
+            Some(VoiceEvent::Listening) | None => {}
         }
     }
 
     fn step(&mut self) {
-        if self.talking {
-            self.pump_mic();
-        }
         let Some(s) = self.session.as_mut() else { return };
+        let mut voice_events = Vec::new();
+        let mut voice_error = None;
         let r = (|| -> Result<Option<BrainEvent>, String> {
-            s.client.poll_user()?;
+            let d = s.client.poll_user()?;
+            if d != Decision::Ignore {
+                if let Some(v) = s.voice.as_mut() {
+                    voice_events.push(v.on_decision(d));
+                }
+            }
             let ev = s.client.pump(PUMP)?;
+            if let Some(v) = s.voice.as_mut() {
+                match v.tick(&mut s.client) {
+                    Ok(e) => voice_events.push(e),
+                    Err(e) => voice_error = Some(e),
+                }
+            }
             if s.working && s.last_frame.elapsed() >= FRAME_EVERY && !s.client.stopped() {
                 s.client.capture_once()?;
                 s.last_frame = Instant::now();
@@ -416,6 +515,15 @@ impl Worker {
             Err(e) => return self.lost(e),
         };
         let mut out: Vec<FromWorker> = Vec::new();
+        // The talk keys go through the reducer, which opens and closes the
+        // mic (StartMic/StopMic), so the window and the tray stay in step.
+        for sig in s.ptt.borrow_mut().drain(..) {
+            match sig {
+                crate::monitor::Signal::PttDown => out.push(FromWorker::Ui(UiEvent::PttDown)),
+                crate::monitor::Signal::PttUp => out.push(FromWorker::Ui(UiEvent::PttUp)),
+                _ => {}
+            }
+        }
         if let Some(ev) = ev {
             event_messages(&ev, &mut s.working, &mut out);
         }
@@ -431,47 +539,50 @@ impl Worker {
             }
         }
         let stopped = s.client.stopped();
+        let level = self.level.get();
+        if level != self.last_level {
+            self.last_level = level;
+            out.push(FromWorker::Level(level));
+        }
         for m in out {
             let _ = self.tx.send(m);
         }
+        for e in voice_events {
+            self.voice_event(e);
+        }
+        if let Some(e) = voice_error {
+            self.note(format!("Microphone: {e}"));
+            self.ui(UiEvent::PttUp);
+        }
         if stopped {
             // Esc twice or the stop shortcut: this session is over.
-            self.close_mic(false);
             self.end_session();
             self.note("Stopped by you (Esc twice or the stop shortcut).");
             self.ui(UiEvent::SessionStopped);
         }
     }
 
-    fn pump_mic(&mut self) {
-        let mut chunks = Vec::new();
-        let mut capped = false;
-        if let Some(m) = self.mic.as_mut() {
-            while let Ok(Some(c)) = m.read_chunk(Duration::ZERO) {
-                chunks.push(c);
-            }
-            capped = m.capped();
-        }
-        if let Some(last) = chunks.last() {
-            let _ = self.tx.send(FromWorker::Level(crate::audio::meter_level(last)));
-        }
-        let _ = self.with_session(|s| {
-            for c in &chunks {
-                s.client.send_audio_chunk(c)?;
-            }
-            Ok(())
-        });
-        if capped {
-            self.note("Push-to-talk reached its time limit.");
-            self.ui(UiEvent::PttUp);
-        }
-    }
-
     fn shutdown(&mut self) {
-        self.close_mic(false);
         self.end_session();
         // Dropping the brain process stops a brain this app started.
         self.brain = None;
+    }
+}
+
+fn seconds(bytes: usize) -> f64 {
+    bytes as f64 / (f64::from(crate::audio::SAMPLE_RATE) * 2.0)
+}
+
+/// The agent's voice out: PipeWire when built in, else a player process.
+fn speaker() -> Option<Box<dyn AudioPlayback>> {
+    #[cfg(feature = "pipewire")]
+    {
+        Some(Box::new(crate::pw_audio::PipeWireSpeaker::new()))
+    }
+    #[cfg(not(feature = "pipewire"))]
+    {
+        crate::audio_cmd::Tool::detect_env()
+            .map(|t| Box::new(crate::audio_cmd::CmdSpeaker::new(t)) as Box<dyn AudioPlayback>)
     }
 }
 

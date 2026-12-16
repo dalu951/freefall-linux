@@ -217,6 +217,7 @@ fn start(gtk_app: &gtk::Application, g: &GuiArgs, worker_slot: &WorkerSlot) -> R
         auto_start_brain: settings.auto_start_brain,
         key_envs: key_envs(&settings),
         demo: g.demo,
+        speak: settings.speak_replies,
     };
     let handle = worker::spawn(cfg, worker_rx, from_worker_tx);
     *worker_slot.borrow_mut() = Some((to_worker.clone(), handle));
@@ -821,6 +822,7 @@ impl App {
             auto_start_brain: s.auto_start_brain,
             key_envs: key_envs(&s),
             demo: self.demo,
+            speak: s.speak_replies,
         })
     }
 

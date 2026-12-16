@@ -85,7 +85,11 @@ EOF
 echo "3/4 no build machine paths, LAN addresses or pip origins in the package"
 FAIL=0
 # Build machine paths anywhere in the package, the bundled CPython included.
-LEAKS=$(grep -rlF --binary-files=text -e "$HOME" -e "$ROOT" "$STAGE" || true)
+LEAKS=$({ grep -rlF --binary-files=text -e "$ROOT" "$STAGE";
+  # Third-party wheels carry SBOMs written on their own build machines (often
+  # /home/runner on GitHub). They hold no path of ours, except our repo path,
+  # which the line above still checks everywhere.
+  grep -rlF --binary-files=text --exclude-dir=sboms -e "$HOME" "$STAGE"; } | sort -u || true)
 if [ -n "$LEAKS" ]; then
   echo "build machine paths found in:" >&2
   echo "$LEAKS" >&2

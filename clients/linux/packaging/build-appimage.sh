@@ -136,7 +136,11 @@ done
 
 echo "5/6 no build machine paths in what we ship"
 # The whole AppDir: the client, the brain, its metadata and the CPython tree.
-LEAKS=$(grep -rlF --binary-files=text -e "$HOME" -e "$ROOT" "$APPDIR" || true)
+LEAKS=$({ grep -rlF --binary-files=text -e "$ROOT" "$APPDIR";
+  # Third-party wheels carry SBOMs written on their own build machines (often
+  # /home/runner on GitHub). They hold no path of ours, except our repo path,
+  # which the line above still checks everywhere.
+  grep -rlF --binary-files=text --exclude-dir=sboms -e "$HOME" "$APPDIR"; } | sort -u || true)
 if [ -n "$LEAKS" ]; then
   echo "build machine paths found in:" >&2
   echo "$LEAKS" >&2

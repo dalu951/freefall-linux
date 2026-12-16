@@ -14,7 +14,7 @@
 #   /opt/freefall/{AppRun,usr/bin/freefall-linux,python/}   the AppDir
 #   /usr/bin/freefall          -> /opt/freefall/AppRun (window, brain, client, doctor)
 #   /usr/bin/freefall-linux    -> /opt/freefall/usr/bin/freefall-linux
-#   /usr/share/applications/freefall.desktop, /usr/share/icons/hicolor/scalable/apps/freefall.svg
+#   /usr/share/applications/ai.freefall.Linux.desktop, /usr/share/icons/hicolor/scalable/apps/freefall.svg
 #
 # Linux x86_64 only. Needs what build-appimage.sh needs, plus dpkg-deb.
 # Output: .scratch/deb/Freefall-linux-amd64.deb
@@ -57,7 +57,7 @@ cp -a "$APPDIR" "$STAGE/opt/freefall"
 chmod -R u+rwX,go+rX,go-w "$STAGE"
 ln -s /opt/freefall/AppRun "$STAGE/usr/bin/freefall"
 ln -s /opt/freefall/usr/bin/freefall-linux "$STAGE/usr/bin/freefall-linux"
-install -m 0644 "$PKG/freefall.desktop" "$STAGE/usr/share/applications/freefall.desktop"
+install -m 0644 "$PKG/freefall.desktop" "$STAGE/usr/share/applications/ai.freefall.Linux.desktop"
 install -m 0644 "$PKG/freefall.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/freefall.svg"
 
 FEATURES_FILE="$STAGE/opt/freefall/usr/share/freefall/features"

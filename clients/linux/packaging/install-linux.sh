@@ -16,7 +16,7 @@
 #
 # Installs:
 #   PREFIX/bin/freefall                                     the AppImage
-#   PREFIX/share/applications/freefall.desktop              the launcher entry
+#   PREFIX/share/applications/ai.freefall.Linux.desktop              the launcher entry
 #   PREFIX/share/icons/hicolor/scalable/apps/freefall.svg   its icon
 # The AppImage is installed only if its SHA-256 matches the release's SHA256SUMS.
 set -euo pipefail
@@ -98,7 +98,7 @@ ICONS="$PREFIX/share/icons/hicolor/scalable/apps"
 if [ "$DRY" = 1 ]; then
   echo "dry run: would install"
   echo "  $BIN"
-  echo "  $APPS/freefall.desktop"
+  echo "  $APPS/ai.freefall.Linux.desktop"
   echo "  $ICONS/freefall.svg"
   exit 0
 fi
@@ -114,7 +114,7 @@ fi
 install -m 0755 "$TMP/$FILE" "$BIN.new"
 mv -f "$BIN.new" "$BIN"
 # Exec by full path: ~/.local/bin is not on PATH in every desktop session.
-cat >"$APPS/freefall.desktop.new" <<EOF
+cat >"$APPS/ai.freefall.Linux.desktop.new" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Freefall
@@ -125,7 +125,7 @@ Terminal=false
 StartupWMClass=freefall-linux
 Categories=Utility;Accessibility;
 EOF
-mv -f "$APPS/freefall.desktop.new" "$APPS/freefall.desktop"
+mv -f "$APPS/ai.freefall.Linux.desktop.new" "$APPS/ai.freefall.Linux.desktop"
 if command -v update-desktop-database >/dev/null; then update-desktop-database "$APPS" 2>/dev/null || true; fi
 
 echo "installed $BIN"

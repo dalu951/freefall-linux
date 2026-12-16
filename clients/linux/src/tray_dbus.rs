@@ -548,7 +548,7 @@ fn register(conn: &Connection, name: &str) -> bool {
 fn notify_on(conn: &Connection, n: &Notification) -> Result<u32, String> {
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("urgency", Value::from(n.urgency.byte()));
-    hints.insert("desktop-entry", Value::from("freefall"));
+    hints.insert("desktop-entry", Value::from("ai.freefall.Linux"));
     let body = (
         tray::APP_NAME,
         0u32,

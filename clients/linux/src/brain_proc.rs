@@ -333,12 +333,14 @@ impl BrainProcess {
     pub fn wait_ready(&mut self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         loop {
-            if port_open(self.port) {
-                return Ok(());
-            }
+            // Our child first: if it died, whatever answers on the port is
+            // not the brain we started.
             if let Some(status) = self.child.as_mut().and_then(ManagedChild::exited) {
                 self.child = None;
                 return Err(format!("the brain exited ({status}); see {}", self.log_hint()));
+            }
+            if port_open(self.port) {
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -510,8 +512,12 @@ mod tests {
         assert_eq!(b.url(), "ws://127.0.0.1:8765/v1/session");
     }
 
+    /// The two tests that free a port and expect it to stay free run one at a time.
+    static PORT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn port_probe_and_readiness() {
+        let _serial = PORT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(port_open(port));
@@ -522,12 +528,14 @@ mod tests {
         b.restart(None).unwrap();
         assert!(b.is_external());
         drop(l);
-        assert!(!port_open(port));
-        assert!(
-            BrainProcess::start_with(None, None, port, Vec::new())
-                .unwrap_err()
-                .contains("no brain found")
-        );
+        // A parallel test may take the freed port at once; only check when it is free.
+        if !port_open(port) {
+            assert!(
+                BrainProcess::start_with(None, None, port, Vec::new())
+                    .unwrap_err()
+                    .contains("no brain found")
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -552,13 +560,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_brain_that_exits_fails_wait_ready() {
-        let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        // `false` as a fake script: exits at once, never listens.
-        let fake = BrainLauncher::Script(PathBuf::from("false"));
-        let mut b = BrainProcess::start_with(Some(fake), None, port, Vec::new()).unwrap();
-        assert!(!b.is_external());
+        let _serial = PORT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // A freed ephemeral port can answer again (reused, or a TCP
+        // self-connect of the probe): take the first one that stays quiet.
+        let mut b = (0..10)
+            .find_map(|_| {
+                let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let port = l.local_addr().unwrap().port();
+                drop(l);
+                // `false` as a fake script: exits at once, never listens.
+                let fake = BrainLauncher::Script(PathBuf::from("false"));
+                let b = BrainProcess::start_with(Some(fake), None, port, Vec::new()).unwrap();
+                (!b.is_external()).then_some(b)
+            })
+            .expect("a free port");
         let err = b.wait_ready(Duration::from_secs(5)).unwrap_err();
         assert!(err.contains("exited"), "{err}");
         assert!(b.speech_model_cmd(&["status"]).is_some());

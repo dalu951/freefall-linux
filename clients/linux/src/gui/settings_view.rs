@@ -15,7 +15,7 @@ use gtk4 as gtk;
 use super::model::{self, SpeechLine};
 use super::{App, Bg, label};
 use crate::brain_proc::{self, BrainLauncher};
-use crate::settings::{CustomEndpoint, RiskLevel, Settings};
+use crate::settings::{CustomEndpoint, MAX_PREAUTH_MAX, RiskLevel, Settings};
 use crate::ui_state::UiEvent;
 
 const LOG_TAIL: usize = 64 * 1024;
@@ -469,6 +469,9 @@ fn safety_page(app: &App, drive: &gtk::Label) -> gtk::Box {
     p.append(&heading("Risk level"));
     p.append(&risk_level_box(app));
 
+    p.append(&heading("Pre-authorized purchases"));
+    p.append(&preauth_box(app));
+
     p.append(&heading("Push-to-talk keys (X11)"));
     p.append(&label(
         "Hold these keys anywhere to talk, e.g. ctrl+space or super+shift+f9. On Wayland the desktop asks \
@@ -604,6 +607,46 @@ fn risk_level_box(app: &App) -> gtk::Box {
             dialog.present();
         });
     }
+    b
+}
+
+/// The ceiling for a purchase the task text pre-authorizes ("bis 20 €"):
+/// the effective cap is the lower of the two; 0 turns it off.
+fn preauth_box(app: &App) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    b.append(&label(
+        "\"Kauf das Ladekabel bei Amazon, bis 20 €\" lets the one checkout of that task run after a \
+         5-second notice when the shop and price match. A price above this ceiling always asks, \
+         whatever the task says. 0 turns it off.",
+    ));
+    let spin = gtk::SpinButton::with_range(0.0, f64::from(MAX_PREAUTH_MAX), 1.0);
+    spin.set_digits(0);
+    spin.set_value(f64::from(app.settings.borrow().preauth_max));
+    let status = label("");
+    {
+        let w = weak(app);
+        let status = status.clone();
+        spin.connect_value_changed(move |s| {
+            let Some(app) = w.upgrade() else { return };
+            let n = (s.value().max(0.0) as u32).min(MAX_PREAUTH_MAX);
+            if app.settings.borrow().preauth_max == n {
+                return;
+            }
+            app.settings.borrow_mut().preauth_max = n;
+            app.save_settings();
+            app.reconfigure();
+            status.set_text(&if n == 0 {
+                "Saved: off. Every purchase asks.".to_string()
+            } else {
+                format!(
+                    "Saved: at most {n} in the shop's currency. A brain you run yourself needs \
+                     --preauth-max {n}."
+                )
+            });
+        });
+    }
+    b.append(&row("Ceiling", &spin));
+    b.append(&status);
     b
 }
 

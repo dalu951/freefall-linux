@@ -757,6 +757,12 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if user and key is None and self.mode != "guide":
+            # Purchase pre-authorization: only from the user's own words as
+            # they start a task (typed or spoken), never a replay, an MCP
+            # client, a model-added or a re-activated task (safety/preauth.py).
+            if hasattr(getattr(b, "gate", None), "grant_purchase"):
+                b.gate.grant_purchase(text)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -784,6 +790,8 @@ class Session:
                     result = await b.run(t.title)
                 finally:
                     self.planning = None
+                    if hasattr(getattr(b, "gate", None), "end_grant"):
+                        b.gate.end_grant("task ended")  # also on stop, takeover and errors
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))

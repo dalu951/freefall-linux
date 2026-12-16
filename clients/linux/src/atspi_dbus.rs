@@ -22,6 +22,7 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const ACTION: &str = "org.a11y.atspi.Action";
+const DOCUMENT: &str = "org.a11y.atspi.Document";
 /// ATSPI_COORD_TYPE_SCREEN.
 const COORD_SCREEN: u32 = 0;
 /// A busy application must not stall the client.
@@ -165,6 +166,15 @@ impl Source for DbusSource {
 
     fn text(&mut self, o: &ObjRef, max: i32) -> Option<String> {
         self.call(&o.bus, &o.path, TEXT, "GetText", &(0i32, max)).ok()
+    }
+
+    fn doc_url(&mut self, o: &ObjRef) -> Option<String> {
+        // Firefox names it DocURL, Chromium URI.
+        ["DocURL", "URI"].iter().find_map(|k| {
+            self.call::<_, String>(&o.bus, &o.path, DOCUMENT, "GetAttributeValue", &(*k,))
+                .ok()
+                .filter(|u| !u.trim().is_empty())
+        })
     }
 
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {

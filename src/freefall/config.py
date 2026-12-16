@@ -12,6 +12,8 @@ works without the key touching disk.
 
 from __future__ import annotations
 
+import math
+
 import ipaddress
 import os
 import sys
@@ -83,6 +85,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "risk_image",
         "risk_level",
+        "preauth_max",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -208,6 +211,11 @@ class Config:
     # disclosure triangle, menu bar item or pop-up button. No level lowers the
     # deny rules, the send/delete shortcuts or the risky-name floor.
     risk_level: str = "normal"
+    # Ceiling for pre-authorized purchases ("Kauf ... bei Amazon, bis 20 €",
+    # safety/preauth.py), in units of the matched currency: the effective cap
+    # is min(the task's cap, this); a higher price always asks. 0 turns
+    # pre-authorization off.
+    preauth_max: float = 25.0
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -349,6 +357,8 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
     if key == "risk_image" and value not in ("auto", "always"):
         raise ValueError(f"config 'risk_image' must be auto or always, got {value!r}")
+    if key == "preauth_max" and not (math.isfinite(value) and 0 <= value <= 100000):
+        raise ValueError(f"config 'preauth_max' must be a number from 0 to 100000, got {value!r}")
     if key == "risk_level" and value not in ("careful", "normal", "relaxed"):
         raise ValueError(f"config 'risk_level' must be careful, normal or relaxed, got {value!r}")
     return value

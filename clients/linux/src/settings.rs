@@ -104,7 +104,16 @@ pub struct Settings {
     pub ptt_chord: String,
     /// The brain's risk tolerance; the brain restarts when it changes.
     pub risk_level: RiskLevel,
+    /// Ceiling for pre-authorized purchases ("Kauf ... bei Amazon, bis 20 €"),
+    /// in whole units of the shop's currency; 0 turns them off. The brain
+    /// restarts when it changes.
+    pub preauth_max: u32,
 }
+
+/// The brain's default `preauth_max`.
+pub const DEFAULT_PREAUTH_MAX: u32 = 25;
+/// The highest ceiling the settings accept (the brain refuses more).
+pub const MAX_PREAUTH_MAX: u32 = 10_000;
 
 pub const DEFAULT_PTT_CHORD: &str = "ctrl+space";
 
@@ -144,6 +153,7 @@ impl Default for Settings {
             custom_endpoint: None,
             ptt_chord: DEFAULT_PTT_CHORD.into(),
             risk_level: RiskLevel::Normal,
+            preauth_max: DEFAULT_PREAUTH_MAX,
         }
     }
 }
@@ -193,6 +203,15 @@ impl Settings {
                 None | Some(Value::Null) => d.risk_level,
                 Some(x) => x.as_str().and_then(RiskLevel::parse).unwrap_or(RiskLevel::Careful),
             },
+            // Missing: the default. Anything else that is not a whole number
+            // in range fails closed to 0 (pre-authorization off).
+            preauth_max: match v.get("preauth_max") {
+                None | Some(Value::Null) => d.preauth_max,
+                Some(x) => x
+                    .as_u64()
+                    .filter(|n| *n <= u64::from(MAX_PREAUTH_MAX))
+                    .map_or(0, |n| n as u32),
+            },
         }
     }
 
@@ -220,6 +239,7 @@ impl Settings {
         put("onboarding_done", json!(self.onboarding_done));
         put("ptt_chord", json!(self.ptt_chord));
         put("risk_level", json!(self.risk_level.as_str()));
+        put("preauth_max", json!(self.preauth_max));
         if let Some(c) = &self.custom_endpoint {
             put("custom_endpoint", json!({"base_url": c.base_url, "key_env": c.key_env}));
         }
@@ -577,6 +597,27 @@ mod tests {
         assert!(got.confirmations);
         assert_eq!(got.provider, None);
         assert!(got.speak_replies);
+    }
+
+    #[test]
+    fn preauth_max_round_trips_and_fails_closed() {
+        assert_eq!(Settings::default().preauth_max, DEFAULT_PREAUTH_MAX);
+        for n in [0, 10, DEFAULT_PREAUTH_MAX, MAX_PREAUTH_MAX] {
+            let s = Settings {
+                preauth_max: n,
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok());
+            assert_eq!(s.to_json()["preauth_max"], n);
+            assert_eq!(Settings::from_json(&s.to_json()), s);
+        }
+        let max = |text: &str| Settings::from_json(&serde_json::from_str(text).unwrap()).preauth_max;
+        assert_eq!(max("{}"), DEFAULT_PREAUTH_MAX);
+        assert_eq!(max(r#"{"preauth_max": null}"#), DEFAULT_PREAUTH_MAX);
+        // A broken or out-of-range value turns pre-authorization off.
+        for bad in ["-1", "2.5", r#""50""#, "true", "10001", "1e12"] {
+            assert_eq!(max(&format!(r#"{{"preauth_max": {bad}}}"#)), 0, "{bad}");
+        }
     }
 
     #[test]

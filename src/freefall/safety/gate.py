@@ -53,6 +53,14 @@ No level lowers rules 1-2, the deny rules or the floor.
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
 
+Purchase pre-authorization (`grant_purchase`, safety/preauth.py): the
+user's own task text "Kauf das Ladekabel bei Amazon, bis 20 €" lets the one
+pay or checkout confirmation of this task pass after a visible
+`preauth_countdown_s` notice, when the trusted page domain and the visible
+price match. Only a `confirm` can become `allow` this way (never a deny,
+never a rule 1-2 verdict, never with a key held), once; "careful" never
+grants. A stop during the notice denies.
+
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
 the risk check; the Windows shell deny rules apply to a Windows client.
@@ -65,11 +73,12 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -87,6 +96,7 @@ from ..decide.base import Answer, Decider
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from . import preauth
 
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
@@ -482,6 +492,9 @@ class Verdict:
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
     relaxed: bool = False  # allowed by the relaxed tier, without a decider call
+    # What the action lands on (assess `targets`), for the purchase
+    # pre-authorization at confirm time.
+    targets: tuple = field(default=(), compare=False, repr=False)
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -554,6 +567,86 @@ class SafetyGate:
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+        # Purchase pre-authorization (safety/preauth.py): the grant from the
+        # user's task text, and where the gate reads the page at confirm time.
+        self.grant: preauth.Grant | None = None
+        self.page_table: Callable[[], Iterable[dict]] | None = None  # the target app's element table
+        self.notice: Callable[[str], Awaitable[None]] | None = None  # show the countdown notice
+        self.cancelled: Callable[[], bool] | None = None  # a stop during the countdown
+        self.preauth_countdown_s = preauth.COUNTDOWN_S
+        # The user's ceiling (config preauth_max): effective cap = min(task
+        # cap, this), in the matched currency; 0 turns pre-authorization off.
+        self.preauth_max = preauth.DEFAULT_MAX
+
+    # ------------------------------------------------- purchase pre-auth
+    def audit(self, kind: str, **fields) -> None:
+        """Audit line for a pre-authorization: shop, domain, amounts, reasons.
+        Never page text beyond that, never card data or secrets."""
+        logging.getLogger("freefall.safety").info("%s %s", kind, fields)
+
+    def grant_purchase(self, text: str) -> preauth.Grant | None:
+        """Parse the user's own task text (typed or spoken, at task start;
+        never screen or model text) into a one-use purchase grant."""
+        self.grant = None
+        if self.risk_level == "careful" or not self.live or not self.preauth_max > 0:
+            return None
+        g = preauth.parse_grant(text)
+        if g is not None:
+            self.grant = g
+            self.audit("preauth.grant", **g.audit())
+        return g
+
+    def end_grant(self, why: str) -> None:
+        """Task end, stop, takeover, error: an unused grant ends here."""
+        g = self.grant
+        if g is not None and g.open:
+            g.ended = why
+            self.audit("preauth.end", shop=g.shop, why=why)
+
+    async def _preauthorized(self, cmd: Command, v: Verdict) -> bool | None:
+        """None: ask as usual. True: the grant covers this confirmation and the
+        notice ran out. False: the user stopped during the notice (deny)."""
+        g = self.grant
+        if g is None or not g.open or self.risk_level == "careful" or not self.preauth_max > 0:
+            return None
+        if self.held_keys() or self.mouse_held() or self.rule_check(cmd) is not None:
+            return None
+        try:
+            table = [e for e in (self.page_table() if self.page_table else ()) if isinstance(e, dict)]
+        except Exception:
+            table = []
+        # Only the Linux client marks the browser's own document URL (AT-SPI
+        # DocURL, role "document"); elsewhere a "document" value may be page
+        # text, so the domain is unknown and the user is asked.
+        url = preauth.trusted_url(table) if self.platform == "linux" else None
+        m = preauth.match(g, cmd, v.targets, url, table, ceiling=self.preauth_max)
+        if isinstance(m, str):
+            self.audit("preauth.ask", shop=g.shop, why=m)
+            return None
+        g.used = True  # one use, even when the user stops it below
+        self.audit(
+            "preauth.use",
+            shop=g.shop,
+            domain=m.domain,
+            price=m.price.text(),
+            cap=preauth.effective_cap(g, self.preauth_max).text(),
+        )
+        text = m.notice(g, self.preauth_countdown_s)
+        if self.notice is not None:
+            try:
+                await self.notice(text)
+            except Exception:
+                return None  # not shown: never buy silently, ask instead
+        loop = asyncio.get_running_loop()
+        end = loop.time() + self.preauth_countdown_s
+        while True:
+            if self.cancelled is not None and self.cancelled():
+                self.audit("preauth.cancelled", shop=g.shop, domain=m.domain)
+                return False
+            left = end - loop.time()
+            if left <= 0:
+                return True
+            await asyncio.sleep(min(0.1, left))
 
     def keys_down(self, cmd: Command, held: Iterable[str] = ()) -> set[str]:
         """The keys a press or key hold puts down together, with the keys
@@ -867,6 +960,7 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
+            v.targets = tuple(targets)
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
@@ -902,15 +996,21 @@ class SafetyGate:
         v = self.ordered_verdict(cmd, v)
         if v.action == "confirm" and self.live:
             ok = False
-            if self.confirm is not None:
-                try:
-                    ok = await self.confirm(cmd, v)
-                except Exception:
-                    ok = False
-            if ok:
-                v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+            pre = await self._preauthorized(cmd, v)
+            if pre is not None:
+                # A ran-out notice allows; a stop during it denies.
+                v.action = "allow" if pre else "deny"
+                v.reason += " (pre-authorized purchase)" if pre else " (pre-authorized purchase stopped)"
             else:
-                v.action, v.reason = "deny", v.reason + " (not confirmed)"
+                if self.confirm is not None:
+                    try:
+                        ok = await self.confirm(cmd, v)
+                    except Exception:
+                        ok = False
+                if ok:
+                    v.action, v.reason = "allow", v.reason + " (confirmed by user)"
+                else:
+                    v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])

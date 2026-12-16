@@ -95,8 +95,41 @@ class WireGate(SafetyGate):
             risk_image=cfg.risk_image,
             risk_level=cfg.risk_level,
         )
+        self.preauth_max = getattr(cfg, "preauth_max", self.preauth_max)
 
         self.held = session.held
+        self.page_table = self._page_table
+        self.notice = self._notice
+        # Esc twice, takeover and stop also cancel the task, which ends the
+        # countdown with CancelledError; `stopping` covers the gap.
+        self.cancelled = lambda: bool(getattr(session, "stopping", False))
+
+    def _page_table(self):
+        """The bound target app's element table (Private mode only: other
+        sessions have none, so a pre-authorized purchase always asks)."""
+        s = self.s
+        t = s.elements.latest if s.target_app and not getattr(s, "local", False) else None
+        return list(t.elements.values()) if t is not None else []
+
+    async def _notice(self, text):
+        # `say` reaches every client (the Linux window and tray, the CLI
+        # runner, the Mac app) without a protocol change.
+        await self.s.label("Waiting for you")
+        await self.s.emit("say", text=text)
+
+    async def _preauthorized(self, cmd, v):
+        r = await super()._preauthorized(cmd, v)
+        if r is not None:
+            await self.s.label("Working")
+        return r
+
+    def audit(self, kind, **fields):
+        super().audit(kind, **fields)
+        from .session import log
+
+        log(f"{kind}: " + ", ".join(f"{k}={v}" for k, v in fields.items()))
+        if getattr(self.s, "telemetry", None):
+            self.s.telemetry.event(kind, **fields)
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the

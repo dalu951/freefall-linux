@@ -47,6 +47,7 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "risk_level": getattr(args, "risk_level", None),
+        "preauth_max": getattr(args, "preauth_max", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -1421,6 +1422,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--risk-level",
         choices=["careful", "normal", "relaxed"],
         help="risk tolerance of the safety gate (default: config risk_level, normal)",
+    )
+    serve.add_argument(
+        "--preauth-max",
+        type=float,
+        metavar="AMOUNT",
+        help="ceiling for pre-authorized purchases in the shop's currency; 0 turns them off (default 25)",
     )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")

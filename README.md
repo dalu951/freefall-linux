@@ -76,6 +76,16 @@ the evdev fallback (log out and in again afterwards).
 
 Dry run is the default: Freefall shows what it would do and clicks nothing.
 
+**Pre-authorized purchases.** Say or type the shop and a price cap with the task, for example "Kauf das Ladekabel
+bei Amazon, bis 20 €" or "buy a USB-C cable on amazon.com under $25". The one pay or checkout confirmation of that
+task then passes on its own if the browser is on that shop and the price shown on the button or order total is at
+most the cap, in the same currency. You still see "Kaufe … für 17,99 € bei www.amazon.de — 5 s zum Abbrechen" first;
+Esc twice, Super+Esc or STOP in those 5 seconds cancels the purchase. This needs Private mode with your browser as
+the target app: the page address comes from the browser's own accessibility data, so without it Freefall asks as
+usual. Known shops include Amazon, eBay, Otto, MediaMarkt, Saturn and Zalando; for others type the domain. A global
+ceiling (Settings > Safety > Pre-authorized purchases, default 25 in the shop's currency, `preauth_max` in the
+config, 0 turns it off) caps every such purchase: a price above it always asks, even if the task named more.
+
 ### Install on Linux
 
 The one-line installer downloads the AppImage and `SHA256SUMS` from the latest release and checks the checksum. It
@@ -608,6 +618,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
+- **Pre-authorize one purchase if you like.** A task such as "Kauf das Ladekabel bei Amazon, bis 20 €" names a shop and a price cap in your own words; Freefall reads them with fixed rules (never from the screen or a model) when the task starts. The one checkout press of that task then runs after a 5-second notice you can cancel, but only if the browser's own page address is that shop (no lookalike or `amazon.de.evil.com`) and the visible price is at most the lower of your cap and the global ceiling `preauth_max` (default 25, in the same currency; a cloned repo's `freefall.toml` cannot raise it, 0 turns the feature off). Anything else still asks: a second purchase, a higher or missing price, an unknown page, subscriptions, deleting, sending, credentials, TAN or 2FA prompts. The grant ends with the task, a stop or a takeover, the Careful risk level turns it off, and each grant and use is written to the log (shop, domain and amounts only).
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.

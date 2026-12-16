@@ -21,7 +21,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::secrets::{APP_KEYS_ENV, SecretValue};
-use crate::settings::{RiskLevel, Settings, create_private_dir, set_private, xdg_dir};
+use crate::settings::{
+    DEFAULT_PREAUTH_MAX, MAX_PREAUTH_MAX, RiskLevel, Settings, create_private_dir, set_private, xdg_dir,
+};
 
 /// Keyring values for the brain's environment: (variable, value), redacted
 /// in `Debug` and wiped when dropped.
@@ -38,7 +40,7 @@ const MAX_URL: usize = 2048;
 
 /// The saved model choices for `freefall serve`: specs go on the command
 /// line (they are names, never keys), the custom base URL in the env.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrainOptions {
     pub provider: Option<String>,
     pub decider: Option<String>,
@@ -48,6 +50,14 @@ pub struct BrainOptions {
     /// `--risk-level`, passed only when not Normal, so the default command
     /// line stays what an older brain understands.
     pub risk_level: RiskLevel,
+    /// `--preauth-max`, passed only when not the default (25).
+    pub preauth_max: u32,
+}
+
+impl Default for BrainOptions {
+    fn default() -> Self {
+        BrainOptions::from_settings(&Settings::default())
+    }
 }
 
 impl BrainOptions {
@@ -59,6 +69,7 @@ impl BrainOptions {
             stt_language: s.stt_language.clone(),
             compat_base_url: s.custom_endpoint.as_ref().map(|c| c.base_url.clone()),
             risk_level: s.risk_level,
+            preauth_max: s.preauth_max,
         }
     }
 
@@ -81,6 +92,10 @@ impl BrainOptions {
         if self.risk_level != RiskLevel::Normal {
             out.push("--risk-level".to_string());
             out.push(self.risk_level.as_str().to_string());
+        }
+        if self.preauth_max != DEFAULT_PREAUTH_MAX {
+            out.push("--preauth-max".to_string());
+            out.push(self.preauth_max.min(MAX_PREAUTH_MAX).to_string());
         }
         Ok(out)
     }
@@ -640,6 +655,30 @@ mod tests {
     }
 
     #[test]
+    fn preauth_max_becomes_a_serve_arg_unless_default() {
+        let args = |n: u32| {
+            let s = Settings {
+                preauth_max: n,
+                ..Settings::default()
+            };
+            BrainOptions::from_settings(&s).serve_args().unwrap()
+        };
+        assert!(args(DEFAULT_PREAUTH_MAX).is_empty());
+        assert_eq!(args(0), ["--preauth-max", "0"]);
+        assert_eq!(args(40), ["--preauth-max", "40"]);
+        assert_eq!(args(u32::MAX), ["--preauth-max", "10000"]);
+        // A new ceiling is a brain change: the worker restarts the brain.
+        let o = BrainOptions::from_settings(&Settings::default());
+        assert_ne!(
+            o,
+            BrainOptions {
+                preauth_max: 10,
+                ..o.clone()
+            }
+        );
+    }
+
+    #[test]
     fn risk_level_becomes_a_serve_arg_unless_normal() {
         let args = |l: RiskLevel| {
             let s = Settings {
@@ -687,6 +726,7 @@ mod tests {
             stt_language: Some("de".into()),
             compat_base_url: Some("https://llm.example.invalid/v1".into()),
             risk_level: RiskLevel::Normal,
+            preauth_max: DEFAULT_PREAUTH_MAX,
         };
         assert_eq!(
             o.serve_args().unwrap(),

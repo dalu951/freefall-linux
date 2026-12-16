@@ -35,6 +35,11 @@ pub fn role(name: &str) -> (&'static str, bool) {
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
         "image" | "icon" => ("image", false),
         "frame" | "window" | "dialog" => ("window", false),
+        // A browser's page (and each frame's): its value is the page URL
+        // (Document DocURL), which the brain's purchase pre-authorization
+        // reads as the trusted domain. ARIA role="document" is "document
+        // frame", so page content cannot make one.
+        "document web" => ("document", false),
         _ => ("group", false),
     }
 }
@@ -42,6 +47,9 @@ pub fn role(name: &str) -> (&'static str, bool) {
 /// ATSPI_ROLE_PASSWORD_TEXT in AtspiRole (the numeric role, checked as well
 /// as the name so a translated role name can not hide a password field).
 pub const ROLE_PASSWORD_TEXT: u32 = 40;
+
+/// ATSPI_ROLE_DOCUMENT_WEB: the URL is read only for this numeric role.
+pub const ROLE_DOCUMENT_WEB: u32 = 95;
 
 /// AtspiStateType bits used here.
 pub mod state {
@@ -144,6 +152,11 @@ pub trait Source {
     fn children(&mut self, obj: &ObjRef) -> Result<Vec<ObjRef>, String>;
     /// Text interface contents, at most `max` characters.
     fn text(&mut self, obj: &ObjRef, max: i32) -> Option<String>;
+    /// The page URL of a browser document (Document attribute DocURL, or
+    /// URI), set by the browser itself, never by page content.
+    fn doc_url(&mut self, _obj: &ObjRef) -> Option<String> {
+        None
+    }
     /// Application name (the root accessible's Name), for `--private`.
     fn app_name(&mut self, app: &ObjRef) -> Option<String> {
         self.info(app).ok().map(|i| i.name)
@@ -251,6 +264,10 @@ impl Walk<'_> {
         // Password text: no Text call, no children, never listed.
         let text = if !secure && matches!(norm, "field" | "terminal") && info.has("Text") {
             self.src.text(obj, MAX_TEXT)
+        } else if norm == "document" && info.role == ROLE_DOCUMENT_WEB && info.has("Document") {
+            self.src
+                .doc_url(obj)
+                .map(|u| u.chars().take(MAX_TEXT as usize).collect())
         } else {
             None
         };
@@ -589,6 +606,10 @@ pub mod tests {
             self.acted.push((format!("insert {text}"), o.clone()));
             Ok(())
         }
+        fn doc_url(&mut self, o: &ObjRef) -> Option<String> {
+            let n = self.nodes.get(o)?;
+            n.0.has("Document").then(|| n.2.clone()).flatten()
+        }
     }
 
     pub struct Alive(pub HashMap<u32, u64>);
@@ -676,5 +697,64 @@ pub mod tests {
             ..Default::default()
         };
         assert!(info.secure(), "the numeric role wins over a translated name");
+    }
+
+    #[test]
+    fn only_a_document_web_node_carries_its_url() {
+        let mut bus = FakeBus::default();
+        bus.pids.insert(":1.5".into(), 10);
+        let root = "/org/a11y/atspi/accessible/root";
+        let doc = |path: &str| obj(":1.5", path);
+        bus.add(
+            obj(":1.5", root),
+            "application",
+            75,
+            "Firefox",
+            [0, 0, 0, 0],
+            vec![doc("/page"), doc("/aria"), doc("/renamed")],
+            None,
+        );
+        // The browser's page; an ARIA role="document" region ("document
+        // frame"); a node named "document web" with another numeric role.
+        bus.add(
+            doc("/page"),
+            "document web",
+            ROLE_DOCUMENT_WEB,
+            "Shop",
+            [0, 0, 400, 300],
+            vec![],
+            Some("https://www.example.com/buy"),
+        );
+        bus.add(
+            doc("/aria"),
+            "document frame",
+            82,
+            "Fake",
+            [0, 0, 40, 30],
+            vec![],
+            Some("https://evil.example/"),
+        );
+        bus.add(
+            doc("/renamed"),
+            "document web",
+            1,
+            "Fake",
+            [0, 0, 40, 30],
+            vec![],
+            Some("https://evil.example/"),
+        );
+        for p in ["/page", "/aria", "/renamed"] {
+            let n = bus.nodes.get_mut(&doc(p)).unwrap();
+            n.0.interfaces = vec!["org.a11y.atspi.Accessible".into(), "org.a11y.atspi.Document".into()];
+        }
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (roots, _) = read_tree(&mut bus, target, &probe, [0.0, 0.0, 400.0, 300.0], [400, 300]).unwrap();
+        let kids = &roots[0].children;
+        assert_eq!(kids[0].role, "document");
+        assert_eq!(kids[0].value.as_deref(), Some("https://www.example.com/buy"));
+        assert_eq!((kids[1].role.as_str(), kids[1].value.as_deref()), ("group", None));
+        assert_eq!((kids[2].role.as_str(), kids[2].value.as_deref()), ("document", None));
+        assert!(bus.text_reads.is_empty(), "a document's text is never read");
     }
 }

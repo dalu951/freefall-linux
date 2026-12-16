@@ -333,12 +333,14 @@ impl BrainProcess {
     pub fn wait_ready(&mut self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         loop {
-            if port_open(self.port) {
-                return Ok(());
-            }
+            // Our child first: if it died, whatever answers on the port is
+            // not the brain we started.
             if let Some(status) = self.child.as_mut().and_then(ManagedChild::exited) {
                 self.child = None;
                 return Err(format!("the brain exited ({status}); see {}", self.log_hint()));
+            }
+            if port_open(self.port) {
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err(format!(

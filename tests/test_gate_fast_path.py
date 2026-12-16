@@ -512,7 +512,18 @@ def test_brain_still_asks_before_send(monkeypatch):
 
 
 # ------------------------------------------------- calculator keypad (Linux)
-@pytest.mark.parametrize("title", ["7", "+", "=", "÷", "−", ","])
+@pytest.mark.parametrize("label", ["Löschen [Escape]", "Alles löschen", "Clear all", ""])
+def test_a_calculators_clear_key_skips_the_decider(label):
+    v, d = asyncio.run(assess("press #1", el(1, "button", "C", label=label)))
+    assert v.action == "allow" and v.fast and risk_calls(d) == 0
+
+
+def test_a_c_key_labelled_otherwise_still_asks():
+    v, d = asyncio.run(assess("press #1", el(1, "button", "C", label="Konto löschen")))
+    assert not v.fast and risk_calls(d) == 1
+
+
+@pytest.mark.parametrize("title", ["7", "+", "=", "÷", "−", ",", "C", "AC", "CE"])
 def test_a_keypad_key_skips_the_decider(title):
     v, d = asyncio.run(assess("press #1", el(1, "button", title, label="Addieren [+]")))
     assert v.action == "allow" and v.fast and risk_calls(d) == 0

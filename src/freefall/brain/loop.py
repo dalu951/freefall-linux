@@ -45,7 +45,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, build_context_blocks, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
@@ -1093,7 +1093,7 @@ class Brain:
             stable_first=self.cfg.text_first,
             examples=self._examples_for(turn),
         )
-        context = build_context(**parts)
+        context = "\n".join(b for b in build_context_blocks(**parts) if b)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
@@ -1108,17 +1108,7 @@ class Brain:
             logged += "\n(text only)"
         images = ([] if text_only else list(frames)) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
+        prompt = self._system_prompt(bool(table))
         messages = [Message("system", prompt), Message("user", context)]
         if self.training is not None:
             # `logged`: without the user's private memory and per-app notes.
@@ -1405,6 +1395,59 @@ class Brain:
         if not front or same_app(self._opened, front):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
+
+    def _system_prompt(self, elements: bool) -> str:
+        return system_prompt(
+            self.space,
+            pointer=self.pointer is not None and not self.cfg.guide,
+            elements=elements,
+            guide=self.cfg.guide,
+            platform=self.cfg.platform,
+            language=self.cfg.language,
+            app_client=self.cfg.app_client,
+            draw=self.cfg.draw,
+            draw_visible=self.cfg.draw_visible,
+        )
+
+    async def prewarm(self) -> bool:
+        """Send the first turn's unchanging start (system prompt, hints and the
+        element table) to the planner before the task arrives (while the user
+        speaks or types), so the server's prefix cache already holds it and
+        the first command comes about a second sooner. Background mode on
+        Linux (text_first) with an element table only; never fails a task:
+        True when it was sent."""
+        if not self.cfg.text_first or self.cfg.guide:
+            return False
+        frame = self.ring.newest()
+        table = self.elements.for_frame(frame.width, frame.height) if self.elements and frame else None
+        if table is None:
+            return False
+        blocks = build_context_blocks(
+            task="",
+            frame=frame,
+            turn=1,
+            max_turns=self.cfg.max_turns,
+            held="none",
+            confirmed=[],
+            feedback=[],
+            hints=self.hints,
+            space=self.space,
+            elements=table.lines(self.space),
+            elements_truncated=table.truncated,
+            stable_first=True,
+        )
+        # The turn's text starts with exactly these blocks and a newline. One
+        # output token: a server may skip the prompt for none (NInfer does).
+        head = "\n".join(b for b in blocks[:-1] if b) + "\n"
+        try:
+            async for _ in self.provider.stream(
+                [Message("system", self._system_prompt(True)), Message("user", head)], max_tokens=1
+            ):
+                pass
+            return True
+        except Exception as exc:  # a warm-up only: the task's own turn still runs
+            self._log("prewarm_error", error=type(exc).__name__)
+            return False
 
     def _examples_for(self, turn: int) -> list[str]:
         """Text examples for this turn: solved steps of similar tasks, or none."""

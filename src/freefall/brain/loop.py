@@ -260,6 +260,7 @@ class Brain:
         training=None,
         task_examples=None,
         macros=None,
+        next_step=None,
     ):
         self.provider = provider
         # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
@@ -273,6 +274,10 @@ class Brain:
         # its action lines as the first turn. macro_scope: the app and mode.
         self.macros = macros
         self.macro_scope = ""
+        # Experimental shadow guesser of the next line (next_step.Shadow); None = off.
+        self.next_step = next_step
+        self._shadow_turn = None
+        self._shadow_tasks: set = set()
         self._macro: list[str] | None = None
         self._base_table: list[str] | None = None  # text-first runs: the table the prompt starts with
         self._warmed_head = ""  # the prompt start last sent ahead (_warm)
@@ -1149,6 +1154,8 @@ class Brain:
         self.extra_images = []
         prompt = self._system_prompt(bool(table))
         messages = [Message("system", prompt), Message("user", context)]
+        if self.next_step is not None:
+            self._shadow_turn = (turn, logged)
         if self.training is not None:
             # `logged`: without the user's private memory and per-app notes.
             shots = [(img.jpeg, getattr(img, "mime", "image/jpeg")) for img in images if getattr(img, "jpeg", None)]
@@ -1305,6 +1312,22 @@ class Brain:
         if head and head != self._warmed_head and not stopped and getattr(self.provider, "prefix_cache", False):
             # Keep this run's prompt start in the server's cache for the next turns.
             self._warming = asyncio.ensure_future(self._warm(prompt, head))
+        if self.next_step is not None and self._shadow_turn is not None:
+            s_turn, s_user = self._shadow_turn
+            self._shadow_turn = None
+            # Off the critical path: the guesser scores the turn in a worker thread.
+            job = asyncio.ensure_future(
+                asyncio.to_thread(
+                    self.next_step.observe,
+                    self.task or "",
+                    (self.macro_scope.split(":") + ["", ""])[1],
+                    s_turn,
+                    s_user,
+                    "".join(text_parts),
+                )
+            )
+            self._shadow_tasks.add(job)
+            job.add_done_callback(self._shadow_tasks.discard)
         if self.training is not None and self._train_turn is not None:
             t_turn, t_system, t_user, t_images = self._train_turn
             self._train_turn = None

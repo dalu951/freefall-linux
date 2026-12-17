@@ -117,6 +117,10 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "task_examples_min",
         "prewarm",
         "macros",
+        # A local model that loads a checkpoint the config names: only the
+        # user's own config may turn it on or point it at a file.
+        "next_step_shadow",
+        "next_step_device",
     }
 )
 
@@ -297,6 +301,12 @@ class Config:
     # plays those lines back as its first turn, without waiting for the
     # model; the model then checks the result and finishes. False: never.
     macros: bool = True
+    # Experimental (next_step.py): a local model guesses each planner line
+    # before it is written and logs guess against truth to
+    # data_dir/next_step/shadow.jsonl. Path of the trained checkpoint; empty:
+    # off. Nothing is ever executed from a guess.
+    next_step_shadow: str = ""
+    next_step_device: str = "cpu"
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))

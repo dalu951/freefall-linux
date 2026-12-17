@@ -352,6 +352,57 @@ def bench(max_cands: int, rng) -> dict[str, list]:
                           lambda t: apps.get(t, "?"), lambda t: split_of(t, 0.25), only_done=True)
 
 
+# --------------------------------------------------------------------- GroundCUA
+GC_CAT = {"Button": "button", "Menu": "menu item", "Input Elements": "field", "Navigation": "tab",
+          "Sidebar": "list item", "Visual Elements": "image", "Information Display": "text", "Others": "element"}
+
+
+def groundcua(max_cands: int, rng, limit: int = 40000) -> dict[str, list]:
+    """ServiceNow/GroundCUA (MIT): one screenshot's elements + a functional
+    instruction ("manage customer payments") -> the element it means. One-step
+    tasks, so no history. Needs data/** and instruction_tuning extracted."""
+    root = DATASETS / "groundcua"
+    files = [root / "x" / "groundcua_data" / f for f in ("functional_instructions.json", "functional_instructions_extra.json")]
+    if not files[0].exists():
+        return {}
+    shots = {}
+    for d in (root / "data").glob("*"):
+        for f in d.glob("*.json"):
+            shots[f.stem] = f
+    rows = []
+    for f in files:
+        if f.exists():
+            rows += json.load(open(f, encoding="utf-8"))
+    rng.shuffle(rows)
+    out = {"train": [], "test": []}
+    cache: dict = {}
+    for r in rows:
+        if len(out["train"]) + len(out["test"]) >= limit:
+            break
+        f = shots.get(r["id"])
+        if f is None:
+            continue
+        if r["id"] not in cache:
+            if len(cache) > 5000:
+                cache.clear()
+            cache[r["id"]] = json.load(open(f, encoding="utf-8"))
+        els = [(clean(e.get("text")), GC_CAT.get(e.get("category") or "Others", "element")) for e in cache[r["id"]]]
+        name = clean(r.get("text"))
+        role = GC_CAT.get(r.get("category") or "Others", "element")
+        if not name:
+            continue
+        gold = el_cmd("type into" if role in TYPEABLE else "press", name, role)
+        cands = list(element_cands(els).values())
+        if gold not in cands:
+            cands.append(gold)
+        split = split_of(r["id"], 0.05)
+        ex = finish("groundcua", split, r["id"], r["instruction"], r.get("platform", ""), [], cands, gold, rng, max_cands)
+        if ex:
+            out[split].append(ex)
+    print(f"groundcua: {len(out['train'])} train, {len(out['test'])} test", file=sys.stderr)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(HOME / ".freefall" / "decider" / "data"))

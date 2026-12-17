@@ -18,6 +18,7 @@ from PIL import Image
 from .. import draw, instant
 from ..app_notes import AppNotes
 from ..macros import Macros
+from ..next_step import shared as shared_next_step
 from ..task_examples import shared as shared_task_examples
 from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
@@ -715,6 +716,7 @@ class Session:
                 if planning and getattr(cfg, "macros", False) and getattr(cfg, "data_dir", "") and not warm_only
                 else None
             ),
+            next_step=shared_next_step(cfg) if planning and not self.local else None,
             task_examples=(
                 shared_task_examples(cfg.data_dir, cfg.task_examples_min)
                 if planning and getattr(cfg, "task_examples", False) and getattr(cfg, "data_dir", "")

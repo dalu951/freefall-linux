@@ -33,8 +33,11 @@ def main():
     done = set(state.read_text().split()) if state.exists() else set()
     local = Path.home() / ".freefall/datasets/gui360"
     done |= {str(p.relative_to(local)) for p in local.glob("*/data/**/*.jsonl")}  # converted in the first pass
-    files = [f for f in HfApi().list_repo_files(REPO, repo_type="dataset")
-             if f.startswith(("train/data/", "test/data/")) and f.endswith(".jsonl") and f not in done]
+    files = [
+        f
+        for f in HfApi().list_repo_files(REPO, repo_type="dataset")
+        if f.startswith(("train/data/", "test/data/")) and f.endswith(".jsonl") and f not in done
+    ]
     print(f"{len(files)} files left", flush=True)
     tmp = Path.home() / ".freefall/decider/tmp_gui360"
     rng = random.Random(len(done))

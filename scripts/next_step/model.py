@@ -57,7 +57,7 @@ def load_base(device="cpu"):
     cfg = ModernBertConfig(**json.loads((d / "encoder" / "config.json").read_text()))
     enc = ModernBertModel(cfg)
     with safe_open(str(d / "model.safetensors"), "pt") as f:
-        state = {k[len("encoder."):]: f.get_tensor(k) for k in f.keys() if k.startswith("encoder.")}
+        state = {k[len("encoder.") :]: f.get_tensor(k) for k in f.keys() if k.startswith("encoder.")}
     missing, unexpected = enc.load_state_dict(state, strict=False)
     if missing:
         raise RuntimeError(f"Laya encoder weights missing: {missing[:5]}")
@@ -67,7 +67,11 @@ def load_base(device="cpu"):
 def encode(tok, ex: dict, max_len: int):
     """Token ids with one marker per candidate; candidates that do not fit are cut."""
     mark_id = tok.convert_tokens_to_ids(MARK)
-    ids = [tok.bos_token_id] + tok(context_text(ex), add_special_tokens=False)["input_ids"][: max_len // 3] + [tok.eos_token_id]
+    ids = (
+        [tok.bos_token_id]
+        + tok(context_text(ex), add_special_tokens=False)["input_ids"][: max_len // 3]
+        + [tok.eos_token_id]
+    )
     pos, kept = [], []
     for i, c in enumerate(ex["cands"]):
         cid = tok(c, add_special_tokens=False)["input_ids"][:24]

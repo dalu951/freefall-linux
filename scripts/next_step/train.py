@@ -110,7 +110,9 @@ def main():
         model.load_state_dict(torch.load(ckpt, map_location=a.device))
 
     if not a.eval_only and not a.zero_shot:
-        model.encoder.gradient_checkpointing_enable() if hasattr(model.encoder, "gradient_checkpointing_enable") else None
+        model.encoder.gradient_checkpointing_enable() if hasattr(
+            model.encoder, "gradient_checkpointing_enable"
+        ) else None
         # The 256k-token embedding table is 2/3 of the weights: frozen, it keeps
         # optimizer memory under 2 GB, next to Resolve on a 16 GB card.
         model.encoder.embeddings.tok_embeddings.weight.requires_grad_(False)
@@ -120,7 +122,9 @@ def main():
         ]
         opt = torch.optim.AdamW(params, weight_decay=0.01)
         steps = math.ceil(len(train) * a.epochs / (a.bs * a.accum))
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / max(1, steps // 20)) * max(0.0, 1 - s / steps))
+        sched = torch.optim.lr_scheduler.LambdaLR(
+            opt, lambda s: min(1.0, (s + 1) / max(1, steps // 20)) * max(0.0, 1 - s / steps)
+        )
         model.train()
         seen, step, t0, run_loss = 0, 0, time.perf_counter(), 0.0
         order = (train * math.ceil(a.epochs))[: int(len(train) * a.epochs)]
@@ -144,7 +148,9 @@ def main():
             seen += 1
             if seen % a.accum == 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
+                opt.step()
+                sched.step()
+                opt.zero_grad(set_to_none=True)
                 step += 1
                 if step % 50 == 0:
                     el = time.perf_counter() - t0

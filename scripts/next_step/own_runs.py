@@ -48,13 +48,19 @@ def main():
             for i in range(0, len(train), 4):
                 ids, att, mpos, mmask, labels, _ = collate(tok, train[i : i + 4], 1280, dev)
                 with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=dev != "cpu"):
-                    loss = torch.nn.functional.cross_entropy(model(ids, att, mpos, mmask).float(), labels, ignore_index=-100)
-                loss.backward(); opt.step(); opt.zero_grad(set_to_none=True)
+                    loss = torch.nn.functional.cross_entropy(
+                        model(ids, att, mpos, mmask).float(), labels, ignore_index=-100
+                    )
+                loss.backward()
+                opt.step()
+                opt.zero_grad(set_to_none=True)
         r = evaluate(tok, model, test, 1280, dev)
         report[held] = r
-        hits_all += r["top1"] * r["n"]; n_all += r["n"]
+        hits_all += r["top1"] * r["n"]
+        n_all += r["n"]
         print(held, json.dumps(r), flush=True)
-        del model; torch.cuda.empty_cache()
+        del model
+        torch.cuda.empty_cache()
     report["_all"] = {"n": n_all, "top1": hits_all / max(1, n_all)}
     print("all", report["_all"])
     Path(a.out).write_text(json.dumps(report, indent=2))

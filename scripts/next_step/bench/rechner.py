@@ -1,9 +1,12 @@
 """A tiny GTK4 calculator for Freefall's hidden test display (broadway :7).
 Buttons titled like GNOME Calculator's keys, a display field and a history."""
+
 import sys
 import gi
+
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, GLib  # noqa: E402
+
 
 class App(Gtk.Application):
     def __init__(self):
@@ -13,12 +16,21 @@ class App(Gtk.Application):
 
     def do_activate(self):
         w = Gtk.ApplicationWindow(application=self, title="Rechner-Test", default_width=320, default_height=420)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8, margin_start=8, margin_end=8, margin_bottom=8)
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=8, margin_start=8, margin_end=8, margin_bottom=8
+        )
         self.history = Gtk.Label(label="", xalign=1)
         self.display = Gtk.Entry(xalign=1)
-        box.append(self.history); box.append(self.display)
+        box.append(self.history)
+        box.append(self.display)
         grid = Gtk.Grid(row_spacing=4, column_spacing=4)
-        keys = [["C", "(", ")", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["0", ",", "%", "="]]
+        keys = [
+            ["C", "(", ")", "÷"],
+            ["7", "8", "9", "×"],
+            ["4", "5", "6", "−"],
+            ["1", "2", "3", "+"],
+            ["0", ",", "%", "="],
+        ]
         for r, row in enumerate(keys):
             for c, k in enumerate(row):
                 b = Gtk.Button(label=k, hexpand=True)
@@ -44,5 +56,6 @@ class App(Gtk.Application):
             self.display.set_text(res)
         else:
             self.display.set_text(t + k)
+
 
 App().run(sys.argv[:1])

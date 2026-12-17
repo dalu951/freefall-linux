@@ -29,13 +29,15 @@ URL = "https://huggingface.co/datasets/docling-project/DeskForge-1M/resolve/main
 
 
 def fetch(m, tries=4):
-    req = urllib.request.Request(URL + m["tar_path"], headers={
-        "Range": f"bytes={m['byte_offset']}-{m['byte_offset'] + m['byte_size'] - 1}"})
+    req = urllib.request.Request(
+        URL + m["tar_path"], headers={"Range": f"bytes={m['byte_offset']}-{m['byte_offset'] + m['byte_size'] - 1}"}
+    )
     for i in range(tries):
         try:
             return json.loads(urllib.request.urlopen(req, timeout=60).read())
         except Exception:
             import time
+
             time.sleep(5 * (i + 1))
     return None
 
@@ -55,20 +57,38 @@ def build(split_name, n, rng, max_cands):
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
-    ins = pq.read_table(ROOT / f"instructions/{split_name}.parquet",
-                        columns=["transition_id", "before_key", "target_uid", "primary_instruction"]).to_pylist()
-    tr = pq.read_table(ROOT / f"transitions/{split_name}.parquet",
-                       columns=["transition_id", "episode_id", "action_index", "action_target_role",
-                                "action_target_text", "action_target_app", "transition_train_eligible"]).to_pylist()
+    ins = pq.read_table(
+        ROOT / f"instructions/{split_name}.parquet",
+        columns=["transition_id", "before_key", "target_uid", "primary_instruction"],
+    ).to_pylist()
+    tr = pq.read_table(
+        ROOT / f"transitions/{split_name}.parquet",
+        columns=[
+            "transition_id",
+            "episode_id",
+            "action_index",
+            "action_target_role",
+            "action_target_text",
+            "action_target_app",
+            "transition_train_eligible",
+        ],
+    ).to_pylist()
     tr_by = {t["transition_id"]: t for t in tr}
     by_ep: dict = {}
     for t in tr:
         by_ep.setdefault(t["episode_id"], []).append(t)
     rng.shuffle(ins)
-    ins = [i for i in ins if i["primary_instruction"] and tr_by.get(i["transition_id"], {}).get("transition_train_eligible")][: int(n * 1.3)]
+    ins = [
+        i
+        for i in ins
+        if i["primary_instruction"] and tr_by.get(i["transition_id"], {}).get("transition_train_eligible")
+    ][: int(n * 1.3)]
     keys = {i["before_key"] for i in ins}
-    sm = pq.read_table(ROOT / "shard_members.parquet", columns=["observation_key", "kind", "tar_path", "byte_offset", "byte_size"],
-                       filters=[("kind", "=", "leaf")])
+    sm = pq.read_table(
+        ROOT / "shard_members.parquet",
+        columns=["observation_key", "kind", "tar_path", "byte_offset", "byte_size"],
+        filters=[("kind", "=", "leaf")],
+    )
     sm = sm.filter(pc.is_in(sm["observation_key"], value_set=__import__("pyarrow").array(list(keys)))).to_pylist()
     loc = {m["observation_key"]: m for m in sm}
     out = []
@@ -99,7 +119,9 @@ def build(split_name, n, rng, max_cands):
             pn = bd.clean(p["action_target_text"])
             if pn:
                 hist.append(bd.el_cmd("press", pn, bd.role_word(p["action_target_role"])))
-        return bd.finish("deskforge", split_name, t["episode_id"], i["primary_instruction"], app, hist, cands, gold, rng, max_cands)
+        return bd.finish(
+            "deskforge", split_name, t["episode_id"], i["primary_instruction"], app, hist, cands, gold, rng, max_cands
+        )
 
     with ThreadPoolExecutor(16) as pool:
         for k, ex in enumerate(pool.map(one, ins)):

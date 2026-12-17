@@ -36,10 +36,36 @@ MAX_NAME = 48
 
 # Keys every example offers, so a key press is never the odd one out.
 COMMON_KEYS = [
-    "return", "escape", "tab", "backspace", "delete", "up", "down", "left", "right",
-    "ctrl+s", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+a", "ctrl+f", "ctrl+n",
-    "ctrl+o", "ctrl+p", "ctrl+l", "ctrl+t", "ctrl+w", "ctrl+b", "ctrl+i", "ctrl+u",
-    "alt+tab", "f2", "home", "end", "pagedown",
+    "return",
+    "escape",
+    "tab",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+    "ctrl+s",
+    "ctrl+c",
+    "ctrl+v",
+    "ctrl+x",
+    "ctrl+z",
+    "ctrl+a",
+    "ctrl+f",
+    "ctrl+n",
+    "ctrl+o",
+    "ctrl+p",
+    "ctrl+l",
+    "ctrl+t",
+    "ctrl+w",
+    "ctrl+b",
+    "ctrl+i",
+    "ctrl+u",
+    "alt+tab",
+    "f2",
+    "home",
+    "end",
+    "pagedown",
 ]
 DONE = "done"
 
@@ -51,10 +77,24 @@ def clean(name: str) -> str:
 
 def role_word(role: str) -> str:
     r = (role or "").lower().replace("-", " ").replace("_", " ")
-    r = {"push button": "button", "toggle button": "toggle", "page tab": "tab", "tabitem": "tab",
-         "menuitem": "menu item", "listitem": "list item", "treeitem": "tree item", "edit": "field",
-         "entry": "field", "text box": "field", "combobox": "combo box", "checkbox": "check box",
-         "radiobutton": "radio button", "dataitem": "cell", "table cell": "cell", "hyperlink": "link"}.get(r, r)
+    r = {
+        "push button": "button",
+        "toggle button": "toggle",
+        "page tab": "tab",
+        "tabitem": "tab",
+        "menuitem": "menu item",
+        "listitem": "list item",
+        "treeitem": "tree item",
+        "edit": "field",
+        "entry": "field",
+        "text box": "field",
+        "combobox": "combo box",
+        "checkbox": "check box",
+        "radiobutton": "radio button",
+        "dataitem": "cell",
+        "table cell": "cell",
+        "hyperlink": "link",
+    }.get(r, r)
     return r or "element"
 
 
@@ -90,8 +130,16 @@ def finish(src, split, group, task, app, history, el_cands: list[str], gold: str
         others = [c for c in cands if c != gold]
         keep = set(rng.sample(others, max_cands - 1)) | {gold}
         cands = [c for c in cands if c in keep]  # keep screen order
-    return {"src": src, "split": split, "group": group, "task": task, "app": app,
-            "history": history[-HISTORY:], "cands": cands, "label": cands.index(gold)}
+    return {
+        "src": src,
+        "split": split,
+        "group": group,
+        "task": task,
+        "app": app,
+        "history": history[-HISTORY:],
+        "cands": cands,
+        "label": cands.index(gold),
+    }
 
 
 def split_of(group: str, test_share: float = 0.1) -> str:
@@ -100,10 +148,28 @@ def split_of(group: str, test_share: float = 0.1) -> str:
 
 
 # --------------------------------------------------------------------- GUI-360
-VK = {"VK_CONTROL": "ctrl", "VK_SHIFT": "shift", "VK_MENU": "alt", "ENTER": "return", "VK_RETURN": "return",
-      "TAB": "tab", "VK_TAB": "tab", "ESC": "escape", "VK_ESCAPE": "escape", "BACKSPACE": "backspace",
-      "DELETE": "delete", "DEL": "delete", "UP": "up", "DOWN": "down", "LEFT": "left", "RIGHT": "right",
-      "HOME": "home", "END": "end", "PGDN": "pagedown", "F2": "f2"}
+VK = {
+    "VK_CONTROL": "ctrl",
+    "VK_SHIFT": "shift",
+    "VK_MENU": "alt",
+    "ENTER": "return",
+    "VK_RETURN": "return",
+    "TAB": "tab",
+    "VK_TAB": "tab",
+    "ESC": "escape",
+    "VK_ESCAPE": "escape",
+    "BACKSPACE": "backspace",
+    "DELETE": "delete",
+    "DEL": "delete",
+    "UP": "up",
+    "DOWN": "down",
+    "LEFT": "left",
+    "RIGHT": "right",
+    "HOME": "home",
+    "END": "end",
+    "PGDN": "pagedown",
+    "F2": "f2",
+}
 
 
 def win_keys(keys: str) -> str | None:
@@ -159,10 +225,25 @@ def gui360(max_cands: int, rng, files: list[str] | None = None) -> dict[str, lis
                 c = by_label.get(str(act.get("control_label") or ""))
                 if c is None and args.get("x") is not None and args.get("y") is not None:
                     hits = [c for c in ctr if c.get("control_rect") and inside(c["control_rect"], args["x"], args["y"])]
-                    c = min(hits, key=lambda c: (c["control_rect"][2] - c["control_rect"][0]) * (c["control_rect"][3] - c["control_rect"][1]), default=None)
+                    c = min(
+                        hits,
+                        key=lambda c: (
+                            (c["control_rect"][2] - c["control_rect"][0])
+                            * (c["control_rect"][3] - c["control_rect"][1])
+                        ),
+                        default=None,
+                    )
                 if c is not None and clean(c.get("control_text")):
                     name, role = clean(c.get("control_text")), role_word(c.get("control_type"))
-                    verb = "double" if args.get("double") else ("right-click" if args.get("button") == "right" else ("type into" if role in TYPEABLE else "press"))
+                    verb = (
+                        "double"
+                        if args.get("double")
+                        else (
+                            "right-click"
+                            if args.get("button") == "right"
+                            else ("type into" if role in TYPEABLE else "press")
+                        )
+                    )
                     gold = el_cmd(verb, name, role)
             elif fn == "type":
                 k = win_keys(args.get("keys", ""))
@@ -179,8 +260,22 @@ def gui360(max_cands: int, rng, files: list[str] | None = None) -> dict[str, lis
                 cands.append(gold)  # one alternative verb per screen is fair game
             if gold and ("type into" in gold) and gold not in cands:
                 cands.append(gold)
-            ex = finish("gui360", split, s.get("execution_id", f), s.get("request", ""), s.get("app_domain", ""),
-                        history, cands, gold, rng, max_cands) if gold else None
+            ex = (
+                finish(
+                    "gui360",
+                    split,
+                    s.get("execution_id", f),
+                    s.get("request", ""),
+                    s.get("app_domain", ""),
+                    history,
+                    cands,
+                    gold,
+                    rng,
+                    max_cands,
+                )
+                if gold
+                else None
+            )
             if ex:
                 out[split].append(ex)
             else:
@@ -191,12 +286,43 @@ def gui360(max_cands: int, rng, files: list[str] | None = None) -> dict[str, lis
 
 
 # --------------------------------------------------------------------- OSWorld
-APP_OF = {"chrome": "Google Chrome", "gimp": "GIMP", "libreoffice_calc": "LibreOffice Calc",
-          "libreoffice_impress": "LibreOffice Impress", "libreoffice_writer": "LibreOffice Writer",
-          "multi_apps": "desktop", "os": "desktop", "thunderbird": "Thunderbird", "vlc": "VLC", "vs_code": "VS Code"}
-NOT_ACTIONABLE = {"label", "text", "paragraph", "heading", "section", "static", "panel", "filler", "image",
-                  "document frame", "frame", "window", "scroll pane", "table", "tool bar", "status bar",
-                  "separator", "layered pane", "split pane", "viewport", "internal frame", "form", "block quote"}
+APP_OF = {
+    "chrome": "Google Chrome",
+    "gimp": "GIMP",
+    "libreoffice_calc": "LibreOffice Calc",
+    "libreoffice_impress": "LibreOffice Impress",
+    "libreoffice_writer": "LibreOffice Writer",
+    "multi_apps": "desktop",
+    "os": "desktop",
+    "thunderbird": "Thunderbird",
+    "vlc": "VLC",
+    "vs_code": "VS Code",
+}
+NOT_ACTIONABLE = {
+    "label",
+    "text",
+    "paragraph",
+    "heading",
+    "section",
+    "static",
+    "panel",
+    "filler",
+    "image",
+    "document frame",
+    "frame",
+    "window",
+    "scroll pane",
+    "table",
+    "tool bar",
+    "status bar",
+    "separator",
+    "layered pane",
+    "split pane",
+    "viewport",
+    "internal frame",
+    "form",
+    "block quote",
+}
 
 
 def parse_tree(text: str):
@@ -205,7 +331,8 @@ def parse_tree(text: str):
         parts = line.split("\t")
         if len(parts) < 4:
             continue
-        m1 = re.match(r"\((-?\d+), (-?\d+)\)", parts[-2]); m2 = re.match(r"\((-?\d+), (-?\d+)\)", parts[-1])
+        m1 = re.match(r"\((-?\d+), (-?\d+)\)", parts[-2])
+        m2 = re.match(r"\((-?\d+), (-?\d+)\)", parts[-1])
         if not (m1 and m2):
             continue
         cx, cy, w, h = int(m1[1]), int(m1[2]), int(m2[1]), int(m2[2])
@@ -216,7 +343,9 @@ def parse_tree(text: str):
 
 def pyautogui_gold(action: str, els):
     a = action or ""
-    m = re.search(r"pyautogui\.(click|doubleClick|rightClick|tripleClick)\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)(.*?)\)", a)
+    m = re.search(
+        r"pyautogui\.(click|doubleClick|rightClick|tripleClick)\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)(.*?)\)", a
+    )
     if m:
         x, y = float(m[2]), float(m[3])
         hits = [e for e in els if e[0] and e[1] not in NOT_ACTIONABLE and inside(e[2], x, y)]
@@ -227,7 +356,11 @@ def pyautogui_gold(action: str, els):
         e = min(hits, key=lambda e: (e[2][2] - e[2][0]) * (e[2][3] - e[2][1]))
         verb = {"doubleClick": "double", "rightClick": "right-click"}.get(m[1])
         if not verb:
-            verb = "right-click" if "button='right'" in m[4] else ("double" if "clicks=2" in m[4] else ("type into" if e[1] in TYPEABLE else "press"))
+            verb = (
+                "right-click"
+                if "button='right'" in m[4]
+                else ("double" if "clicks=2" in m[4] else ("type into" if e[1] in TYPEABLE else "press"))
+            )
         return el_cmd(verb, e[0], e[1])
     m = re.search(r"pyautogui\.hotkey\(([^)]*)\)", a)
     if m:
@@ -265,8 +398,22 @@ def osworld(max_cands: int, rng) -> dict[str, list]:
                 cands = list(element_cands([(e[0], e[1]) for e in els if e[1] not in NOT_ACTIONABLE]).values())
                 if gold and gold not in cands and '"' in gold:
                     cands.append(gold)  # target was a label-like element
-                ex = finish("osworld", split, row["task_id"], row["instruction"], APP_OF.get(row["domain"], row["domain"]),
-                            history, cands, gold, rng, max_cands) if gold else None
+                ex = (
+                    finish(
+                        "osworld",
+                        split,
+                        row["task_id"],
+                        row["instruction"],
+                        APP_OF.get(row["domain"], row["domain"]),
+                        history,
+                        cands,
+                        gold,
+                        rng,
+                        max_cands,
+                    )
+                    if gold
+                    else None
+                )
                 n += 1
                 if ex:
                     out[split].append(ex)
@@ -298,11 +445,16 @@ def _freefall_runs(root: Path, src: str, max_cands: int, rng, app_of, split_fn, 
             m = re.search(r"Confirmed commands: (.*)", u)
             history = []
             if m and m[1].strip() != "none":
-                history = [h.strip() for h in re.findall(r'(press "[^"]*"|press #\d+|type #\d+ "[^"]*"|focus #\d+|done "[^"]*"|press [a-z0-9+]+)', m[1])]
+                history = [
+                    h.strip()
+                    for h in re.findall(
+                        r'(press "[^"]*"|press #\d+|type #\d+ "[^"]*"|focus #\d+|done "[^"]*"|press [a-z0-9+]+)', m[1]
+                    )
+                ]
 
-            def norm(cmd):
+            def norm(cmd, els=els):
                 cmd = cmd.strip()
-                m = re.match(r'(press|focus|type) #(\d+)', cmd)
+                m = re.match(r"(press|focus|type) #(\d+)", cmd)
                 if m and m[2] in els and els[m[2]][0]:
                     n, role = els[m[2]]
                     return el_cmd("type into" if (role in TYPEABLE or m[1] != "press") else "press", n, role)
@@ -335,8 +487,15 @@ def _freefall_runs(root: Path, src: str, max_cands: int, rng, app_of, split_fn, 
 
 def freefall(max_cands: int, rng) -> dict[str, list]:
     """The user's own runs (~/.freefall/training): test only."""
-    return _freefall_runs(HOME / ".freefall" / "training", "freefall", max_cands, rng,
-                          lambda t: "Taschenrechner", lambda t: "test", only_done=False)
+    return _freefall_runs(
+        HOME / ".freefall" / "training",
+        "freefall",
+        max_cands,
+        rng,
+        lambda t: "Taschenrechner",
+        lambda t: "test",
+        only_done=False,
+    )
 
 
 def bench(max_cands: int, rng) -> dict[str, list]:
@@ -347,14 +506,31 @@ def bench(max_cands: int, rng) -> dict[str, list]:
     if (b / "collect.jsonl").exists():
         for line in open(b / "collect.jsonl", encoding="utf-8"):
             c = json.loads(line)
-            apps[c["task"]] = {"rechner": "Rechner", "formular": "Formular", "aufgaben": "Aufgaben"}.get(c["app"], c["app"])
-    return _freefall_runs(b / "data" / "training", "bench", max_cands, rng,
-                          lambda t: apps.get(t, "?"), lambda t: split_of(t, 0.25), only_done=True)
+            apps[c["task"]] = {"rechner": "Rechner", "formular": "Formular", "aufgaben": "Aufgaben"}.get(
+                c["app"], c["app"]
+            )
+    return _freefall_runs(
+        b / "data" / "training",
+        "bench",
+        max_cands,
+        rng,
+        lambda t: apps.get(t, "?"),
+        lambda t: split_of(t, 0.25),
+        only_done=True,
+    )
 
 
 # --------------------------------------------------------------------- GroundCUA
-GC_CAT = {"Button": "button", "Menu": "menu item", "Input Elements": "field", "Navigation": "tab",
-          "Sidebar": "list item", "Visual Elements": "image", "Information Display": "text", "Others": "element"}
+GC_CAT = {
+    "Button": "button",
+    "Menu": "menu item",
+    "Input Elements": "field",
+    "Navigation": "tab",
+    "Sidebar": "list item",
+    "Visual Elements": "image",
+    "Information Display": "text",
+    "Others": "element",
+}
 
 
 def groundcua(max_cands: int, rng, limit: int = 40000) -> dict[str, list]:
@@ -362,7 +538,10 @@ def groundcua(max_cands: int, rng, limit: int = 40000) -> dict[str, list]:
     instruction ("manage customer payments") -> the element it means. One-step
     tasks, so no history. Needs data/** and instruction_tuning extracted."""
     root = DATASETS / "groundcua"
-    files = [root / "x" / "groundcua_data" / f for f in ("functional_instructions.json", "functional_instructions_extra.json")]
+    files = [
+        root / "x" / "groundcua_data" / f
+        for f in ("functional_instructions.json", "functional_instructions_extra.json")
+    ]
     if not files[0].exists():
         return {}
     shots = {}
@@ -396,7 +575,9 @@ def groundcua(max_cands: int, rng, limit: int = 40000) -> dict[str, list]:
         if gold not in cands:
             cands.append(gold)
         split = split_of(r["id"], 0.05)
-        ex = finish("groundcua", split, r["id"], r["instruction"], r.get("platform", ""), [], cands, gold, rng, max_cands)
+        ex = finish(
+            "groundcua", split, r["id"], r["instruction"], r.get("platform", ""), [], cands, gold, rng, max_cands
+        )
         if ex:
             out[split].append(ex)
     print(f"groundcua: {len(out['train'])} train, {len(out['test'])} test", file=sys.stderr)

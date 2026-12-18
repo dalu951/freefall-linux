@@ -153,6 +153,16 @@ pub trait AudioCapture {
     fn is_open(&self) -> bool;
     /// True once this recording reached `MAX_TALK_S`.
     fn capped(&self) -> bool;
+    /// Hands-free talk: start a new cap while the microphone stays open, so
+    /// a latched mic never runs into the cap of one recording. What was
+    /// recorded but not read yet is kept. Closed: opens it.
+    fn rearm(&mut self) -> Result<(), String> {
+        if !self.is_open() {
+            return self.start();
+        }
+        drop(self.stop());
+        self.start()
+    }
 }
 
 /// Agent voice out (`VoiceOut`, PCM16 24 kHz mono), opt-in.
@@ -251,6 +261,13 @@ impl CaptureQueue {
 
     pub fn capped(&self) -> bool {
         self.0.0.lock().map(|st| st.chunker.capped()).unwrap_or(true)
+    }
+
+    /// A new cap for what comes next (hands-free talk); chunks not read yet stay.
+    pub fn rearm(&self) {
+        if let Ok(mut st) = self.0.0.lock() {
+            st.chunker = Chunker::new();
+        }
     }
 }
 
@@ -383,6 +400,14 @@ impl AudioCapture for FakeAudio {
 
     fn capped(&self) -> bool {
         self.chunker.capped()
+    }
+
+    fn rearm(&mut self) -> Result<(), String> {
+        if !self.open {
+            return self.start();
+        }
+        self.chunker = Chunker::new();
+        Ok(())
     }
 }
 

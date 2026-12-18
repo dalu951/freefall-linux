@@ -364,6 +364,13 @@ class Brain:
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
+    def user_said(self, text: str) -> None:
+        """The user spoke while this task runs (hands-free talk): the next
+        turn reads it as a correction or an addition from the user."""
+        line = f"The user said while you work (a correction or addition to the task): {text[:500]!r}"
+        if line not in self.feedback:
+            self.feedback.append(line)
+
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)

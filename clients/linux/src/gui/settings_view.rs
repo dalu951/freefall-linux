@@ -234,6 +234,11 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
     p.append(&row("Key variable", &key_env));
     let brain_url = entry(Some(&s.brain_url), freefall_client_core::protocol::DEFAULT_BRAIN_URL);
     p.append(&row("Brain URL", &brain_url));
+    let hands_free = gtk::CheckButton::with_label(
+        "Hands-free talk: one click on the mic keeps it listening; each pause sends what you said, also while a task runs",
+    );
+    hands_free.set_active(s.hands_free);
+    p.append(&hands_free);
     let auto = gtk::CheckButton::with_label("Start and stop the brain with this app");
     auto.set_active(s.auto_start_brain);
     p.append(&auto);
@@ -259,6 +264,7 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
             n.stt_language = opt(&lang);
             n.brain_url = opt(&brain_url).unwrap_or_else(|| freefall_client_core::protocol::DEFAULT_BRAIN_URL.into());
             n.auto_start_brain = auto.is_active();
+            n.hands_free = hands_free.is_active();
             n.custom_endpoint = match (opt(&base), opt(&key_env)) {
                 (Some(base_url), Some(key_env)) => Some(CustomEndpoint { base_url, key_env }),
                 (None, None) => None,
@@ -274,6 +280,7 @@ fn models_page(app: &App, key_status: &gtk::Label) -> gtk::Box {
                 status.set_text(&e);
                 return;
             }
+            app.state.borrow_mut().hands_free = n.hands_free;
             *app.settings.borrow_mut() = n;
             app.save_settings();
             app.reconfigure();

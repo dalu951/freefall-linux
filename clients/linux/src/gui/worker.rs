@@ -54,10 +54,15 @@ pub enum ToWorker {
     Configure(Box<SessionConfig>),
     Connect,
     SendText(String),
-    Confirm { id: String, approved: bool },
+    Confirm {
+        id: String,
+        approved: bool,
+    },
     Stop,
     ReleaseInput,
     StartMic,
+    /// Hands-free talk: open the mic until StopMic (one click, not held).
+    StartHandsFree,
     StopMic,
     StartLive,
     StopLive,
@@ -126,6 +131,9 @@ impl AudioCapture for Mic {
     }
     fn capped(&self) -> bool {
         self.inner.capped()
+    }
+    fn rearm(&mut self) -> Result<(), String> {
+        self.inner.rearm()
     }
 }
 
@@ -285,6 +293,7 @@ impl Worker {
                 });
             }
             ToWorker::StartMic => self.ptt_down(),
+            ToWorker::StartHandsFree => self.hands_free_on(),
             ToWorker::StopMic => self.ptt_up(),
             ToWorker::StartLive | ToWorker::StopLive => {
                 let on = matches!(cmd, ToWorker::StartLive);
@@ -478,6 +487,27 @@ impl Worker {
         }
     }
 
+    fn hands_free_on(&mut self) {
+        if self.session.is_none() && !self.connect() {
+            self.ui(UiEvent::PttUp);
+            return;
+        }
+        let r = self.session.as_mut().map(|s| match s.voice.as_mut() {
+            Some(v) => v.latch(&mut s.client),
+            None => Err("no microphone recorder found (PipeWire, pw-record, parecord or arecord)".into()),
+        });
+        match r {
+            Some(Err(e)) => {
+                self.note(format!("Hands-free talk: {e}"));
+                self.ui(UiEvent::PttUp);
+            }
+            Some(Ok(Some(VoiceEvent::Listening))) => {
+                self.note("Listening hands-free: speak, pause to send. Click the mic again to stop.")
+            }
+            _ => {}
+        }
+    }
+
     fn ptt_up(&mut self) {
         let mut sent = None;
         let r = self.with_session(|s| {
@@ -512,7 +542,11 @@ impl Worker {
                 self.note("Recording dropped (stop or takeover).");
                 self.ui(UiEvent::PttUp);
             }
-            Some(VoiceEvent::Listening) | None => {}
+            Some(VoiceEvent::IdleClosed) => {
+                self.note("Hands-free talk off: nobody spoke for 5 minutes.");
+                self.ui(UiEvent::PttUp);
+            }
+            Some(VoiceEvent::Listening) | Some(VoiceEvent::PauseHeard) | None => {}
         }
     }
 
@@ -530,6 +564,21 @@ impl Worker {
             let ev = s.client.pump(PUMP)?;
             if let Some(v) = s.voice.as_mut() {
                 match v.tick(&mut s.client) {
+                    Ok(Some(VoiceEvent::PauseHeard)) => {
+                        // Hands-free: the brain plans from the screen as it is
+                        // when you pause, as at a key-up.
+                        s.client.capture_once()?;
+                        s.last_frame = Instant::now();
+                        match v.end_utterance(&mut s.client) {
+                            Ok(e) => {
+                                if e.is_some() {
+                                    s.working = true;
+                                }
+                                voice_events.push(e);
+                            }
+                            Err(e) => voice_error = Some(e),
+                        }
+                    }
                     Ok(e) => voice_events.push(e),
                     Err(e) => voice_error = Some(e),
                 }

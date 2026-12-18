@@ -220,6 +220,14 @@ impl AudioCapture for CmdMic {
     fn capped(&self) -> bool {
         self.queue.capped()
     }
+
+    fn rearm(&mut self) -> Result<(), String> {
+        if self.recording.is_none() {
+            return self.start();
+        }
+        self.queue.rearm();
+        Ok(())
+    }
 }
 
 impl Drop for CmdMic {

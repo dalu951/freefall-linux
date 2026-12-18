@@ -161,6 +161,9 @@ PREWARM_DELAY_S = 0.6
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+# Hands-free talk: utterances waiting for speech-to-text, and spoken requests
+# waiting for the turn. More is refused rather than piled up.
+MAX_QUEUED_UTTERANCES = 3
 
 
 class Session:
@@ -198,6 +201,12 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        # Hands-free talk: utterances that ended while an earlier one was
+        # still being transcribed (oldest first), and spoken requests that
+        # arrived while a task without a planner owned the turn.
+        self.audio_queue: deque[tuple[bytes, object]] = deque()
+        self.spoken_next: deque[str] = deque()
+        self.spoken_job = None
         self.prewarming = None  # Brain.prewarm before a task
         self.prewarmed = None  # the element table it was sent for
         self.display = 0
@@ -433,6 +442,13 @@ class Session:
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
     async def listen(self, pcm):
+        await self._listen_one(pcm)
+        # Utterances that ended meanwhile, in order (hands-free talk).
+        while self.audio_queue and not self.stopping:
+            pcm, self.request_pointer = self.audio_queue.popleft()
+            await self._listen_one(pcm)
+
+    async def _listen_one(self, pcm):
         try:
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
@@ -447,8 +463,12 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 await self.stop()
                 return
-            if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+            if self.guard_tripped():
+                return
+            if self.turn_busy():
+                await self.spoken_while_busy(text)
+                return
+            await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -505,18 +525,23 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
-                if self.transcription and not self.transcription.done():
-                    self.audio.clear()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
-                    return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
+                pcm, pointer = bytes(self.audio), _point(d.get("pointer"))
+                self.audio.clear()  # never prepend it to the next utterance
+                if self.transcription and not self.transcription.done():
+                    # Hands-free talk ends an utterance at each pause: it waits
+                    # for the one before instead of being dropped.
+                    if len(self.audio_queue) >= MAX_QUEUED_UTTERANCES:
+                        await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                        return
+                    self.audio_queue.append((pcm, pointer))
+                    return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
-                self.audio.clear()
+                self.request_pointer = pointer
+                self.transcription = asyncio.create_task(self.listen(pcm))
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
                 replay = d.get("replay", False)
@@ -596,6 +621,37 @@ class Session:
                     await self.publish_tasks()
             case _:
                 raise ValueError("unknown event")
+
+    async def spoken_while_busy(self, text):
+        """The user spoke while a task runs (hands-free talk). The running
+        planner reads it as a correction on its next turn; with no planner
+        (an instant command, a Live act) it starts once the turn is free.
+        Never a purchase pre-authorization: only a task's own request is."""
+        if self.planning is not None and hasattr(self.planning, "user_said"):
+            self.planning.user_said(text)
+            if self.current:
+                self.tasks.note(f"You added: {text[:200]}", self.current)
+                await self.publish_tasks()
+            return
+        if len(self.spoken_next) >= MAX_QUEUED_UTTERANCES:
+            await self.emit("error", code="busy", message="Busy: stop the active task first")
+            return
+        self.spoken_next.append(text)
+
+    async def start_spoken_next(self):
+        """After a task: the request spoken while it ran, if any."""
+        while self.spoken_next and not self.turn_busy() and not self.stopping:
+            text = self.spoken_next.popleft()
+            try:
+                await self.start(text, user=True)
+            except Exception as exc:
+                await self.emit("error", code="busy", message=f"Cannot start: {str(exc)[:200]}")
+
+    def after_task(self):
+        """A task ended: start a request spoken meanwhile. A new task of
+        its own, after this job is done (start() needs the turn free)."""
+        if self.spoken_next:
+            self.spoken_job = asyncio.get_running_loop().create_task(self.start_spoken_next())
 
     def draw_event(self, d):
         """`draw.event` from the client: the user cleared or dismissed drawings,
@@ -898,6 +954,7 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+        self.after_task()
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -981,6 +1038,7 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+        self.after_task()
 
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None, speak=False):
@@ -1139,6 +1197,8 @@ class Session:
         self.stopping = True
         cancelled = []
         self.audio.clear()
+        self.audio_queue.clear()
+        self.spoken_next.clear()
         self.audio_overflow = False
         if self.live is not None:
             self.live.cancel_tools()

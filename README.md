@@ -43,6 +43,10 @@ What this fork adds on top of upstream Freefall 0.2.0:
 - **Push-to-talk.** Hold Ctrl+Space (configurable) or the mic button and speak. The microphone stream exists only
   while you hold the key, and a recording stops at 120 s. Stopping with Esc or STOP drops a half-finished sentence
   instead of acting on it.
+- **Hands-free talk (opt-in).** Turn it on in Settings: one click on the mic (or `--ptt-toggle`) keeps it listening,
+  and each pause of about a second sends what you said. Speak while a task runs and the running task takes it as a
+  correction on its next step; silence is never sent. The mic closes on a second click, Esc twice, STOP, a takeover
+  and after 5 minutes without speech. Spoken corrections never pre-authorize a purchase.
 - **Shortcuts for any desktop.** `freefall-linux --stop`, `--toggle`, `--ptt-toggle`, `--ptt-start` and `--ptt-stop`
   reach the running app over D-Bus. Bind them in COSMIC, GNOME, KDE or Hyprland.
 - **Wayland capture that starts reliably.** The client waits for the first PipeWire frame and negotiates

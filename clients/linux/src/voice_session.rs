@@ -18,14 +18,45 @@
 //!   partial audio.
 //! - Agent voice is played only while nobody talks; talking, Esc and stop
 //!   silence it at once.
+//! - Hands-free talk ([`VoiceSession::latch`]): one click opens the mic and
+//!   it stays open. Each pause of [`HANDS_FREE_PAUSE`] after speech ends an
+//!   utterance (`input.audio.end`), so the brain starts on it, or hears it
+//!   as a correction while a task runs, while you keep talking. Silence is
+//!   never sent. The mic closes on a second click, Esc twice, stop, a
+//!   takeover, an error, `Drop`, and after [`HANDS_FREE_IDLE`] without speech.
+//!   Agent voice stays silent while it is open.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::Client;
 use freefall_client_core::safety::Decision;
 use freefall_client_core::transport::Transport;
 
-use crate::audio::{AudioCapture, AudioPlayback, MAX_TALK_BYTES, MAX_TALK_S};
+use crate::audio::{
+    AudioCapture, AudioPlayback, CHANNELS, CHUNK_BYTES, MAX_TALK_BYTES, MAX_TALK_S, SAMPLE_RATE, rms_level,
+};
+
+/// Hands-free talk: a pause this long after speech ends the utterance.
+pub const HANDS_FREE_PAUSE: Duration = Duration::from_millis(900);
+/// [`HANDS_FREE_PAUSE`] in bytes of audio: measured in what the mic heard,
+/// not wall clock, so a slow loop cannot cut an utterance.
+const PAUSE_BYTES: usize = SAMPLE_RATE as usize * 2 * CHANNELS as usize * HANDS_FREE_PAUSE.as_millis() as usize / 1000;
+/// Hands-free talk: the mic closes after this long without speech.
+pub const HANDS_FREE_IDLE: Duration = Duration::from_secs(300);
+/// Audio kept from just before speech starts (8 chunks, 320 ms), so the
+/// first syllable is not cut.
+const PREROLL_CHUNKS: usize = 8;
+/// Voiced chunks in a row that start an utterance (120 ms): a click or a
+/// cough alone does not.
+const ONSET_CHUNKS: usize = 3;
+/// Quietest chunk level (RMS over full scale, about -40 dBFS) that counts as speech.
+const MIN_SPEECH_LEVEL: f32 = 0.01;
+/// A chunk counts as speech above this many times the room's noise level.
+const NOISE_FACTOR: f32 = 4.0;
+/// Bytes read since the last new cap after which an idle latched mic takes a
+/// new one (30 s), so an utterance always has at least 90 s of room.
+const REARM_BYTES: usize = MAX_TALK_BYTES / 4;
 
 /// Why `set_live(true)` fails when the brain transcribes on this computer.
 pub const LIVE_REFUSED_LOCAL: &str =
@@ -48,6 +79,61 @@ pub enum VoiceEvent {
     /// Esc, stop, takeover or a failed mic: mic closed, the recording dropped,
     /// no `input.audio.end`.
     Dropped { bytes: usize },
+    /// Hands-free talk heard a pause after speech: call
+    /// [`VoiceSession::end_utterance`] (after a fresh frame) to send it. The
+    /// mic stays open.
+    PauseHeard,
+    /// Hands-free talk: no speech for [`HANDS_FREE_IDLE`], the mic closed.
+    IdleClosed,
+}
+
+/// Speech and pause detection of hands-free talk.
+#[derive(Debug)]
+struct HandsFree {
+    /// Chunks heard before speech started; sent once it does.
+    preroll: VecDeque<Vec<u8>>,
+    /// Voiced chunks in a row before speech started.
+    onset: usize,
+    /// Inside an utterance: chunks go to the brain.
+    speaking: bool,
+    /// The utterance ended; waiting for `end_utterance`.
+    pause_heard: bool,
+    /// Bytes heard since the last voiced chunk of this utterance.
+    quiet: usize,
+    last_voice: Instant,
+    /// The room's noise level, learned while nobody speaks.
+    noise: f32,
+    /// Bytes read since the mic's last new cap.
+    read: usize,
+}
+
+impl HandsFree {
+    fn new(now: Instant) -> Self {
+        HandsFree {
+            preroll: VecDeque::new(),
+            onset: 0,
+            speaking: false,
+            pause_heard: false,
+            quiet: 0,
+            last_voice: now,
+            noise: 0.0,
+            read: 0,
+        }
+    }
+
+    fn voiced(&mut self, chunk: &[u8]) -> bool {
+        let level = rms_level(chunk);
+        let voiced = level >= MIN_SPEECH_LEVEL && level >= self.noise * NOISE_FACTOR;
+        if !voiced && !self.speaking {
+            // Learn the room slowly, and only from what is not speech.
+            self.noise = if self.noise == 0.0 {
+                level
+            } else {
+                self.noise * 0.95 + level * 0.05
+            };
+        }
+        voiced
+    }
 }
 
 pub struct VoiceSession<C: AudioCapture, P: AudioPlayback> {
@@ -58,6 +144,8 @@ pub struct VoiceSession<C: AudioCapture, P: AudioPlayback> {
     needs_release: bool,
     started: Instant,
     sent: usize,
+    /// Some while hands-free talk is on (the mic is latched open).
+    hands_free: Option<HandsFree>,
 }
 
 impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
@@ -70,7 +158,57 @@ impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
             needs_release: false,
             started: Instant::now(),
             sent: 0,
+            hands_free: None,
         }
+    }
+
+    /// True while hands-free talk keeps the mic open.
+    pub fn is_hands_free(&self) -> bool {
+        self.hands_free.is_some()
+    }
+
+    /// Hands-free talk on: silence the agent and open the mic until
+    /// [`VoiceSession::ptt_up`] (or Esc, stop, idle). Refused on a stopped
+    /// session; `Ok(None)` when it is already on. A click is a deliberate
+    /// press, so a drop before does not need a release first.
+    pub fn latch<T: Transport>(&mut self, client: &mut Client<T>) -> Result<Option<VoiceEvent>, String> {
+        if client.stopped() {
+            return Err("stopped by the user: start a new session to talk".into());
+        }
+        if self.hands_free.is_some() {
+            return Ok(None);
+        }
+        if self.talking {
+            // Held push-to-talk becomes hands-free: what was said so far goes first.
+            self.finish(client)?;
+        }
+        self.mute(client);
+        self.mic.start()?;
+        self.needs_release = false;
+        self.talking = true;
+        self.started = Instant::now();
+        self.sent = 0;
+        self.hands_free = Some(HandsFree::new(self.started));
+        Ok(Some(VoiceEvent::Listening))
+    }
+
+    /// Hands-free talk heard a pause: send the utterance's end. The mic
+    /// stays open for the next one. `Ok(None)` when no pause is waiting.
+    pub fn end_utterance<T: Transport>(&mut self, client: &mut Client<T>) -> Result<Option<VoiceEvent>, String> {
+        let Some(hf) = self.hands_free.as_mut() else {
+            return Ok(None);
+        };
+        if !hf.pause_heard {
+            return Ok(None);
+        }
+        hf.pause_heard = false;
+        if client.stopped() {
+            return Ok(Some(self.drop_recording()));
+        }
+        let bytes = self.sent;
+        client.send_audio_end()?;
+        self.sent = 0;
+        Ok(Some(VoiceEvent::Sent { bytes }))
     }
 
     pub fn mic(&self) -> &C {
@@ -118,6 +256,21 @@ impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
         }
         if client.stopped() {
             return Ok(Some(self.drop_recording()));
+        }
+        if let Some(hf) = self.hands_free.take() {
+            // Hands-free off: an utterance under way is sent; silence is not.
+            self.talking = false;
+            let rest = self.mic.stop();
+            if !(hf.speaking || hf.pause_heard) {
+                return Ok(None);
+            }
+            if hf.speaking {
+                for chunk in rest {
+                    self.send_chunk(client, &chunk)?;
+                }
+            }
+            client.send_audio_end()?;
+            return Ok(Some(VoiceEvent::Sent { bytes: self.sent }));
         }
         self.finish(client).map(|bytes| Some(VoiceEvent::Sent { bytes }))
     }
@@ -188,6 +341,9 @@ impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
             self.mute_speaker();
             return Ok(Some(self.drop_recording()));
         }
+        if self.hands_free.is_some() {
+            return self.pump_hands_free(client, now);
+        }
         for _ in 0..MAX_CHUNKS_PER_TICK {
             match self.mic.read_chunk(Duration::ZERO) {
                 Ok(Some(chunk)) => {
@@ -207,6 +363,115 @@ impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
             return Ok(Some(VoiceEvent::Capped { bytes }));
         }
         Ok(None)
+    }
+
+    /// Hands-free talk: send speech, keep silence back, end an utterance at
+    /// a pause or the cap, close the mic when nobody spoke for a while.
+    fn pump_hands_free<T: Transport>(
+        &mut self,
+        client: &mut Client<T>,
+        now: Instant,
+    ) -> Result<Option<VoiceEvent>, String> {
+        if self.hands_free.as_ref().is_some_and(|hf| hf.pause_heard) {
+            return Ok(Some(VoiceEvent::PauseHeard)); // the loop has not ended it yet
+        }
+        for _ in 0..MAX_CHUNKS_PER_TICK {
+            let chunk = match self.mic.read_chunk(Duration::ZERO) {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(e) => {
+                    self.hands_free = None;
+                    return Err(self.mic_failed(client, e));
+                }
+            };
+            let Some(hf) = self.hands_free.as_mut() else { break };
+            hf.read += chunk.len();
+            let voiced = hf.voiced(&chunk);
+            if voiced {
+                hf.last_voice = now;
+                hf.quiet = 0;
+            } else {
+                hf.quiet += chunk.len();
+            }
+            if !hf.speaking {
+                hf.onset = if voiced { hf.onset + 1 } else { 0 };
+                hf.preroll.push_back(chunk);
+                while hf.preroll.len() > PREROLL_CHUNKS {
+                    hf.preroll.pop_front();
+                }
+                if hf.onset < ONSET_CHUNKS {
+                    continue;
+                }
+                hf.speaking = true;
+                hf.onset = 0;
+                hf.quiet = 0;
+                self.started = now;
+                let pre: Vec<Vec<u8>> = hf.preroll.drain(..).collect();
+                for c in pre {
+                    if let Err(e) = self.send_chunk(client, &c) {
+                        self.drop_recording();
+                        return Err(e);
+                    }
+                }
+                continue;
+            }
+            if let Err(e) = self.send_chunk(client, &chunk) {
+                self.drop_recording();
+                return Err(e);
+            }
+            let Some(hf) = self.hands_free.as_mut() else { break };
+            let full = self.sent + CHUNK_BYTES > MAX_TALK_BYTES
+                || now.saturating_duration_since(self.started) >= Duration::from_secs(MAX_TALK_S.into());
+            if full || hf.quiet >= PAUSE_BYTES {
+                hf.speaking = false;
+                hf.pause_heard = true;
+                if let Err(e) = self.rearm() {
+                    return Err(self.mic_failed(client, e));
+                }
+                return Ok(Some(VoiceEvent::PauseHeard));
+            }
+        }
+        let Some(hf) = self.hands_free.as_mut() else {
+            return Ok(None);
+        };
+        if !hf.speaking && self.mic.capped() {
+            // The mic's own cap came first: speech that started just now is
+            // dropped with the pre-roll, and the mic takes a new cap.
+            hf.preroll.clear();
+            hf.onset = 0;
+            if let Err(e) = self.rearm() {
+                return Err(self.mic_failed(client, e));
+            }
+        } else if hf.speaking && self.mic.capped() {
+            hf.speaking = false;
+            hf.pause_heard = true;
+            if let Err(e) = self.rearm() {
+                return Err(self.mic_failed(client, e));
+            }
+            return Ok(Some(VoiceEvent::PauseHeard));
+        } else if !hf.speaking && hf.read >= REARM_BYTES {
+            if let Err(e) = self.rearm() {
+                return Err(self.mic_failed(client, e));
+            }
+        }
+        let Some(hf) = self.hands_free.as_ref() else {
+            return Ok(None);
+        };
+        if !hf.speaking && now.saturating_duration_since(hf.last_voice) >= HANDS_FREE_IDLE {
+            self.hands_free = None;
+            self.talking = false;
+            drop(self.mic.stop());
+            return Ok(Some(VoiceEvent::IdleClosed));
+        }
+        Ok(None)
+    }
+
+    /// A new cap on the latched mic.
+    fn rearm(&mut self) -> Result<(), String> {
+        if let Some(hf) = self.hands_free.as_mut() {
+            hf.read = 0;
+        }
+        self.mic.rearm()
     }
 
     /// Close the mic, send the rest and `input.audio.end`.
@@ -234,6 +499,7 @@ impl<C: AudioCapture, P: AudioPlayback> VoiceSession<C, P> {
 
     fn drop_recording(&mut self) -> VoiceEvent {
         self.talking = false;
+        self.hands_free = None;
         self.needs_release = true;
         drop(self.mic.stop());
         VoiceEvent::Dropped { bytes: self.sent }
@@ -355,6 +621,120 @@ mod tests {
         c.start(T).unwrap();
         assert_eq!(Brain::kinds(&brain.drain()), vec!["session.create"]);
         (c, brain)
+    }
+
+    /// `parts` of (loud?, chunks): what a hands-free mic hears.
+    fn speech(parts: &[(bool, usize)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(loud, n) in parts {
+            let sample: [u8; 4] = if loud { [0x40, 0x1f, 0xc0, 0xe0] } else { [0, 0, 0, 0] };
+            for _ in 0..n * CHUNK_BYTES / 4 {
+                out.extend_from_slice(&sample);
+            }
+        }
+        out
+    }
+
+    /// Tick until nothing happens; end each utterance as the GUI loop does.
+    fn run_hands_free(v: &mut VoiceSession<FakeAudio, FakeAudio>, c: &mut Client<MemTransport>) -> Vec<VoiceEvent> {
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            match v.tick(c).unwrap() {
+                Some(VoiceEvent::PauseHeard) => events.push(v.end_utterance(c).unwrap().unwrap()),
+                Some(e) => events.push(e),
+                None => {}
+            }
+        }
+        events
+    }
+
+    #[test]
+    fn hands_free_sends_each_utterance_at_a_pause_and_keeps_listening() {
+        let (mut c, mut brain) = session(true);
+        let input = speech(&[(false, 10), (true, 20), (false, 30), (true, 20), (false, 30)]);
+        let mut v = VoiceSession::new(FakeAudio::new(input), Some(FakeAudio::default()));
+        assert_eq!(v.latch(&mut c).unwrap(), Some(VoiceEvent::Listening));
+        assert!(v.is_hands_free() && v.mic().open);
+        let events = run_hands_free(&mut v, &mut c);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(e, VoiceEvent::Sent { bytes } if *bytes > 0))
+        );
+        let sent = brain.drain();
+        assert_eq!(Brain::kinds(&sent), vec!["input.audio.end", "input.audio.end"]);
+        // Speech, its pre-roll and the pause that ended it; not the silence before.
+        let per = PREROLL_CHUNKS + 17 + PAUSE_BYTES.div_ceil(CHUNK_BYTES);
+        let got = Brain::audio_bytes(&sent);
+        assert!(got.abs_diff(2 * per * CHUNK_BYTES) <= 2 * CHUNK_BYTES, "{got}");
+        assert!(got < speech(&[(false, 10), (true, 20), (false, 30), (true, 20), (false, 30)]).len());
+        assert!(v.mic().open, "the mic stays open between utterances");
+        assert_eq!(v.mic().starts, 1, "never reopened");
+        // Click again: off, nothing more to send.
+        assert_eq!(v.ptt_up(&mut c).unwrap(), None);
+        assert!(!v.mic().open && !v.is_hands_free());
+        assert!(Brain::kinds(&brain.drain()).is_empty());
+    }
+
+    #[test]
+    fn hands_free_never_sends_silence_or_a_click() {
+        let (mut c, mut brain) = session(true);
+        let input = speech(&[(false, 40), (true, 2), (false, 40)]);
+        let mut v = VoiceSession::new(FakeAudio::new(input), Some(FakeAudio::default()));
+        v.latch(&mut c).unwrap();
+        assert!(run_hands_free(&mut v, &mut c).is_empty());
+        assert_eq!(v.ptt_up(&mut c).unwrap(), None);
+        assert!(brain.drain().is_empty());
+    }
+
+    #[test]
+    fn hands_free_off_mid_sentence_sends_it() {
+        let (mut c, mut brain) = session(true);
+        let input = speech(&[(false, 5), (true, 20)]);
+        let mut v = VoiceSession::new(FakeAudio::new(input), Some(FakeAudio::default()));
+        v.latch(&mut c).unwrap();
+        assert!(run_hands_free(&mut v, &mut c).is_empty());
+        assert!(matches!(v.ptt_up(&mut c).unwrap(), Some(VoiceEvent::Sent { bytes }) if bytes > 0));
+        assert_eq!(Brain::kinds(&brain.drain()), vec!["input.audio.end"]);
+        assert!(!v.mic().open);
+    }
+
+    #[test]
+    fn hands_free_escape_drops_the_utterance_and_closes_the_mic() {
+        let (mut c, mut brain) = session(true);
+        let input = speech(&[(true, 20)]);
+        let mut v = VoiceSession::new(FakeAudio::new(input), Some(FakeAudio::default()));
+        v.latch(&mut c).unwrap();
+        run_hands_free(&mut v, &mut c);
+        assert!(matches!(
+            v.on_decision(Decision::KillAll),
+            Some(VoiceEvent::Dropped { .. })
+        ));
+        assert!(!v.mic().open && !v.is_hands_free());
+        assert!(!Brain::kinds(&brain.drain()).contains(&"input.audio.end"));
+        // A new click opens it again; no release needed first.
+        assert_eq!(v.latch(&mut c).unwrap(), Some(VoiceEvent::Listening));
+    }
+
+    #[test]
+    fn hands_free_closes_the_mic_after_minutes_of_silence() {
+        let (mut c, _brain) = session(true);
+        let mut v = VoiceSession::new(FakeAudio::new(speech(&[(false, 10)])), Some(FakeAudio::default()));
+        v.latch(&mut c).unwrap();
+        assert_eq!(v.tick_at(&mut c, Instant::now()).unwrap(), None);
+        let later = Instant::now() + HANDS_FREE_IDLE + Duration::from_secs(1);
+        assert_eq!(v.tick_at(&mut c, later).unwrap(), Some(VoiceEvent::IdleClosed));
+        assert!(!v.mic().open && !v.is_hands_free() && !v.is_talking());
+    }
+
+    #[test]
+    fn hands_free_refused_on_a_stopped_session() {
+        let (mut c, _brain) = session(true);
+        c.stop().unwrap();
+        let mut v = voice(0);
+        assert!(v.latch(&mut c).is_err());
+        assert!(!v.mic().open);
     }
 
     fn voice(input_bytes: usize) -> VoiceSession<FakeAudio, FakeAudio> {

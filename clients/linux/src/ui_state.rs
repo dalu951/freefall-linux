@@ -102,6 +102,8 @@ pub enum UiCommand {
     PersistDriveAllowed(bool),
     /// Open the mic stream (push-to-talk held).
     StartMic,
+    /// Open the mic for hands-free talk: it stays open until StopMic.
+    StartHandsFree,
     /// Close the mic stream and send `input.audio.end`.
     StopMic,
     StartLive,
@@ -124,6 +126,11 @@ pub struct UiState {
     pub connected: bool,
     pub voice_local: bool,
     pub ptt_held: bool,
+    /// Hands-free talk (settings): the mic button and the toggle latch the
+    /// mic open; each pause sends what was said. `ptt_held` is true while latched.
+    pub hands_free: bool,
+    /// The open mic is latched (hands-free), not held.
+    pub latched: bool,
     pub live: bool,
     pub working: bool,
     pub window_visible: bool,
@@ -149,6 +156,8 @@ impl UiState {
             connected: false,
             voice_local: false,
             ptt_held: false,
+            hands_free: false,
+            latched: false,
             live: false,
             working: false,
             window_visible: true,
@@ -251,6 +260,13 @@ impl UiState {
             UiEvent::PttToggle => {
                 if self.ptt_held {
                     self.ptt_up(&mut out);
+                } else if self.hands_free {
+                    if !self.live {
+                        self.ptt_held = true;
+                        self.latched = true;
+                        self.notice = None;
+                        out.push(UiCommand::StartHandsFree);
+                    }
                 } else {
                     out.extend(self.reduce(UiEvent::PttDown));
                 }
@@ -338,7 +354,10 @@ impl UiState {
     fn ptt_up(&mut self, out: &mut Vec<UiCommand>) {
         if self.ptt_held {
             self.ptt_held = false;
-            self.working = true;
+            // Hands-free sent each utterance already; the rest may be silence.
+            if !std::mem::take(&mut self.latched) {
+                self.working = true;
+            }
             out.push(UiCommand::StopMic);
         }
     }
@@ -367,6 +386,7 @@ impl UiState {
     fn halt(&mut self, out: &mut Vec<UiCommand>) {
         if self.ptt_held {
             self.ptt_held = false;
+            self.latched = false;
             out.push(UiCommand::StopMic);
         }
         if self.live {
@@ -573,6 +593,21 @@ mod tests {
         assert_eq!(s.reduce(E::WindowClosed), [C::HideWindow]);
         assert_eq!(s.drive_consent, DriveConsent::None);
         assert_eq!(s.reduce(E::SetMode(Mode::Background)), [C::ApplyMode(Mode::Background)]);
+    }
+
+    #[test]
+    fn hands_free_toggle_latches_the_mic() {
+        let mut s = UiState::new(Mode::DryRun, false);
+        s.hands_free = true;
+        assert_eq!(s.reduce(E::PttToggle), [C::StartHandsFree]);
+        assert!(s.ptt_held && s.latched);
+        assert_eq!(s.phase(), Phase::Listening);
+        assert!(s.reduce(E::PttDown).is_empty(), "a held key opens no second stream");
+        assert_eq!(s.reduce(E::PttToggle), [C::StopMic]);
+        assert!(!s.ptt_held && !s.latched && !s.working, "each pause was sent already");
+        assert_eq!(s.reduce(E::PttToggle), [C::StartHandsFree]);
+        assert_eq!(s.reduce(E::Stop), [C::StopMic, C::ReleaseInput, C::StopSession]);
+        assert!(!s.ptt_held && !s.latched);
     }
 
     #[test]

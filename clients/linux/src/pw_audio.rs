@@ -308,6 +308,14 @@ impl AudioCapture for PipeWireMic {
     fn capped(&self) -> bool {
         self.queue.capped()
     }
+
+    fn rearm(&mut self) -> Result<(), String> {
+        if self.running.is_none() {
+            return self.start();
+        }
+        self.queue.rearm();
+        Ok(())
+    }
 }
 
 impl Drop for PipeWireMic {

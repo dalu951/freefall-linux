@@ -222,7 +222,8 @@ fn start(gtk_app: &gtk::Application, g: &GuiArgs, worker_slot: &WorkerSlot) -> R
         (path, s, note)
     };
     let wayland = crate::display::detect(&env) == crate::display::DisplayServer::Wayland;
-    let state = UiState::new(settings.start_mode(), settings.drive_allowed);
+    let mut state = UiState::new(settings.start_mode(), settings.drive_allowed);
+    state.hands_free = settings.hands_free;
 
     let (to_worker, worker_rx) = channel();
     let (from_worker_tx, from_worker) = channel();
@@ -746,19 +747,29 @@ fn connect_main(app: &Rc<App>) {
         }
     });
 
-    // Push-to-talk: the mic is open only while the button is held.
+    // Push-to-talk: the mic is open only while the button is held. With
+    // hands-free talk (settings) a click opens it and the next one closes it.
     let press = gtk::GestureClick::new();
     press.set_propagation_phase(gtk::PropagationPhase::Capture);
     let f = on(app, |a| {
-        a.dispatch(UiEvent::PttDown);
+        let hands_free = a.state.borrow().hands_free;
+        a.dispatch(if hands_free {
+            UiEvent::PttToggle
+        } else {
+            UiEvent::PttDown
+        });
     });
     press.connect_pressed(move |_, _, _, _| f());
     let f = on(app, |a| {
-        a.dispatch(UiEvent::PttUp);
+        if !a.state.borrow().latched {
+            a.dispatch(UiEvent::PttUp);
+        }
     });
     press.connect_released(move |_, _, _, _| f());
     let f = on(app, |a| {
-        a.dispatch(UiEvent::PttUp);
+        if !a.state.borrow().latched {
+            a.dispatch(UiEvent::PttUp);
+        }
     });
     press.connect_cancel(move |_, _| f());
     m.ptt.add_controller(press);
@@ -946,6 +957,7 @@ impl App {
                 self.reconfigure();
             }
             UiCommand::StartMic => self.send(ToWorker::StartMic),
+            UiCommand::StartHandsFree => self.send(ToWorker::StartHandsFree),
             UiCommand::StopMic => self.send(ToWorker::StopMic),
             UiCommand::StartLive => self.send(ToWorker::StartLive),
             UiCommand::StopLive => self.send(ToWorker::StopLive),
@@ -1203,6 +1215,11 @@ impl App {
         m.scope.set_selected(u32::from(private_scope));
         m.apps_row.set_visible(private_scope);
         m.level.set_visible(s.ptt_held || s.live);
+        m.ptt.set_tooltip_text(Some(match (s.hands_free, s.latched) {
+            (true, true) => "Listening hands-free: click to stop",
+            (true, false) => "Click to talk hands-free (pause to send)",
+            _ => "Hold to talk",
+        }));
         if s.ptt_held || s.live {
             m.ptt.add_css_class("suggested-action");
         } else {

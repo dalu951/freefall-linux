@@ -96,6 +96,9 @@ pub struct Settings {
     pub drive_allowed: bool,
     pub confirmations: bool,
     pub speak_replies: bool,
+    /// Hands-free talk: a click on the mic (or the toggle) keeps it open and
+    /// each pause sends what was said, also while a task runs.
+    pub hands_free: bool,
     pub auto_start_brain: bool,
     pub brain_url: String,
     pub onboarding_done: bool,
@@ -147,6 +150,7 @@ impl Default for Settings {
             drive_allowed: false,
             confirmations: true,
             speak_replies: false,
+            hands_free: false,
             auto_start_brain: true,
             brain_url: DEFAULT_BRAIN_URL.into(),
             onboarding_done: false,
@@ -190,6 +194,7 @@ impl Settings {
             drive_allowed: b("drive_allowed", d.drive_allowed),
             confirmations: b("confirmations", d.confirmations),
             speak_replies: b("speak_replies", d.speak_replies),
+            hands_free: b("hands_free", d.hands_free),
             auto_start_brain: b("auto_start_brain", d.auto_start_brain),
             brain_url: opt("brain_url").unwrap_or(d.brain_url),
             onboarding_done: b("onboarding_done", d.onboarding_done),
@@ -234,6 +239,7 @@ impl Settings {
         put("drive_allowed", json!(self.drive_allowed));
         put("confirmations", json!(self.confirmations));
         put("speak_replies", json!(self.speak_replies));
+        put("hands_free", json!(self.hands_free));
         put("auto_start_brain", json!(self.auto_start_brain));
         put("brain_url", json!(self.brain_url));
         put("onboarding_done", json!(self.onboarding_done));

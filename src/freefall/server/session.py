@@ -717,6 +717,7 @@ class Session:
                 else None
             ),
             next_step=shared_next_step(cfg) if planning and not self.local else None,
+            data_dir=(getattr(cfg, "data_dir", "") or None) if planning and not self.local else None,
             task_examples=(
                 shared_task_examples(cfg.data_dir, cfg.task_examples_min)
                 if planning and getattr(cfg, "task_examples", False) and getattr(cfg, "data_dir", "")

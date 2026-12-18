@@ -10,9 +10,11 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sys
 import time
+from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
@@ -261,6 +263,7 @@ class Brain:
         task_examples=None,
         macros=None,
         next_step=None,
+        data_dir=None,
     ):
         self.provider = provider
         # Opt-in fine-tuning examples (training.TrainingRecorder); None = off.
@@ -276,6 +279,8 @@ class Brain:
         self.macro_scope = ""
         # Experimental shadow guesser of the next line (next_step.Shadow); None = off.
         self.next_step = next_step
+        # Where the agent-active marker goes (own_use.py reads it); None = none.
+        self.data_dir = data_dir
         self._shadow_turn = None
         self._shadow_tasks: set = set()
         self._macro: list[str] | None = None
@@ -1607,6 +1612,7 @@ class Brain:
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error."""
+        marker = self._mark_agent_active()
         try:
             return await self._run(task)
         except BaseException:
@@ -1618,6 +1624,23 @@ class Brain:
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
             raise
+        finally:
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+
+    def _mark_agent_active(self):
+        """data_dir/agent-active while a run drives the desktop, so the
+        own-use recorder (own_use.py) does not take Freefall's input for the
+        user's. None when there is no data_dir or it cannot be written."""
+        data_dir = self.data_dir or ""
+        if not data_dir or self.cfg.dry_run:
+            return None
+        try:
+            path = Path(data_dir).expanduser() / "agent-active"
+            path.write_text(f"{os.getpid()} {time.time():.0f}\n", encoding="utf-8")
+            return path
+        except OSError:
+            return None
 
     async def _english(self, task: str) -> str:
         """The task in English for matching examples (they are English):

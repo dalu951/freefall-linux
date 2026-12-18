@@ -584,6 +584,53 @@ def groundcua(max_cands: int, rng, limit: int = 40000) -> dict[str, list]:
     return out
 
 
+# ------------------------------------------------------------------- own use
+STEP_RE = re.compile(r'^(press|type into) "(.*)" \[(.+)\]$')
+
+
+def own_use(max_cands: int, rng, root: Path | None = None, gap_s: float = 600) -> dict[str, list]:
+    """The user's own clicks and typing (src/freefall/own_use.py), split by
+    day and app (15 % test). Task: the window title; history: earlier steps in
+    the same app, unless the user paused more than gap_s."""
+    root = root or HOME / ".freefall" / "own_use"
+    out: dict[str, list] = {"train": [], "test": []}
+    for f in sorted(root.glob("*.jsonl")):
+        hist: dict[str, list[str]] = {}
+        last_t: dict[str, float] = {}
+        for line in open(f, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            app, gold = r.get("app", ""), r.get("step", "")
+            m = STEP_RE.match(gold)
+            if not m or not app:
+                continue
+            if r.get("t", 0) - last_t.get(app, 0) > gap_s:
+                hist[app] = []
+            last_t[app] = r.get("t", 0)
+            els = element_cands([(clean(n), role) for n, role in r.get("cands", [])])
+            els[clean(m[2]).lower() + "|" + m[3]] = gold  # the verb the user really used
+            group = f"{f.stem}|{app}"
+            split = split_of(group, 0.15)
+            ex = finish(
+                "own_use",
+                split,
+                group,
+                r.get("window") or app,
+                app,
+                hist[app],
+                list(els.values()),
+                gold,
+                rng,
+                max_cands,
+            )
+            if ex:
+                out[split].append(ex)
+            hist[app].append(gold)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(HOME / ".freefall" / "decider" / "data"))

@@ -112,6 +112,12 @@ mkdir -p "$APPDIR/usr/share/freefall"
 printf '%s\n' "${FEATS[@]}" >"$APPDIR/usr/share/freefall/features"
 # build-deb.sh turns this into the libc6 dependency.
 echo "${NEED_GLIBC:-2.17}" >"$APPDIR/usr/share/freefall/glibc"
+if [ -n "$FEATURES" ]; then
+  # AppRun checks for the host's libpipewire before it starts the client
+  # and prints the install command when it is missing.
+  mkdir -p "$APPDIR/usr/share/freefall"
+  : >"$APPDIR/usr/share/freefall/needs-libpipewire"
+fi
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/

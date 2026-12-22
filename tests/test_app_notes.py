@@ -519,3 +519,21 @@ def test_other_permission_errors_are_not_retried(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         AppNotes.in_data_dir(tmp_path).add("Mail", "Sign with Sam")
     assert len(calls) == 1 and not list(tmp_path.glob("*.tmp"))
+
+
+def test_app_notes_will_not_overwrite_a_newer_format(store):
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps({"version": 2, "apps": {"Mail": ["First"]}, "new_field": "keep me"})
+    store.path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(AppNotesError, match="unsupported app-notes version"):
+        store.add("Mail", "Second")
+
+    assert store.path.read_text(encoding="utf-8") == content
+
+
+def test_versionless_app_notes_can_still_be_edited(store):
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(json.dumps({"apps": {"Mail": ["First"]}}), encoding="utf-8")
+
+    assert store.add("Mail", "Second") == ("Mail", ["First", "Second"])

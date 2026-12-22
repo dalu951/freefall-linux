@@ -710,7 +710,9 @@ impl Capture for X11Capture {
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let (canvas, owner) = self.grab_canvas(display, plan)?;
-        let canvas = canvas.fit_long_edge(pixels::max_frame_edge());
+        let canvas = canvas
+            .fit_long_edge(pixels::max_frame_edge())
+            .fit_width(pixels::frame_width());
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,

@@ -135,6 +135,9 @@ class AppNotes:
         apps = raw.get("apps") if isinstance(raw, dict) else None
         if not isinstance(apps, dict):
             raise AppNotesError(f"cannot read {self.path}: no apps table")
+        version = raw.get("version", 1)
+        if type(version) is not int or version != 1:
+            raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
         # The file can be edited by hand: keep only what the caps allow.
         out: dict[str, list[str]] = {}
         for name, lines in apps.items():

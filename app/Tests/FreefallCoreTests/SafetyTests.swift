@@ -1,7 +1,21 @@
+import Foundation
 import Testing
 @testable import FreefallCore
 
 @Suite struct SafetyTests {
+    @Test func sessionClockPlacesHostTimesOnItsOwnClock() throws {
+        // ScreenCaptureKit's displayTime is in host ticks; the brain compares
+        // it with a command's `at`, which is this clock.
+        let start = DispatchTime.now().uptimeNanoseconds
+        let clock = SessionClock(startNanos: start)
+        #expect(clock.at(uptimeNanos: start + 1_500_000_000) == 1.5)
+        #expect(clock.at(uptimeNanos: start - 1) == nil)
+        let before = clock.now()
+        let captured = try #require(clock.at(hostTicks: mach_absolute_time()))
+        let after = clock.now()
+        #expect(captured >= before - 0.001 && captured <= after + 0.001)
+    }
+
     @Test func escapeTwiceWithinOneSecond() {
         var k = KillSwitch()
         let first = k.onEscape(at: 1.0)

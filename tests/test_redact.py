@@ -90,11 +90,11 @@ def test_stream_error_event_is_scrubbed(keys, mock):
 def test_error_codes_survive(keys):
     assert (
         _http._safe_error_text(json.dumps({"error": {"message": "quota", "code": "rate_limited"}}).encode())
-        == "rate_limited: quota"
+        == "quota (rate_limited)"
     )
     assert (
         _http._safe_error_text(b'[{"error": {"message": "model not found", "status": "NOT_FOUND"}}]')
-        == "NOT_FOUND: model not found"
+        == "model not found (NOT_FOUND)"
     )
 
 
@@ -206,3 +206,12 @@ def test_redact_scans_only_the_first_64_kb():
 
     out = redact("x" * MAX_SCAN + "tail")
     assert len(out) == MAX_SCAN and "tail" not in out
+
+
+def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
+    # public #1276, #1283: a gateway that echoes the Ollama key back.
+    odd_ollama = "-".join(["zz9ollama", "synthetic", "777"])
+    monkeypatch.setenv("OLLAMA_API_KEY", odd_ollama)
+    mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
+    err = fail_with(get_provider("ollama:llava", Config()))
+    assert odd_ollama not in err and MARK in err

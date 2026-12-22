@@ -353,13 +353,15 @@ def test_only_the_users_own_words_at_task_start_grant(monkeypatch):
     from test_server import client, until
 
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+    # Upstream's start() checks the planner's key before it plans.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
     async def run():
         async with client("background", target_app="Firefox", platform="linux") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             brains = []
 
-            async def plan(b, t):
+            async def plan(b, t, routine=None):
                 brains.append(b)
 
             s.plan = plan

@@ -55,7 +55,8 @@ def test_notes_never_reach_a_different_app_with_a_similar_name(store):
 def test_remove_and_clear(store):
     store.add("Mail", MAIL_NOTE)
     store.add("Slack", "Reply in the thread")
-    assert store.remove("mail") and not store.remove("Mail")
+    first, second = store.remove("mail"), store.remove("Mail")
+    assert first and not second
     assert store.for_app("Mail") is None and store.for_app("Slack")
     store.clear()
     assert not store.path.exists() and store.all() == {}

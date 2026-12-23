@@ -54,6 +54,8 @@ pub enum ToWorker {
     Configure(Box<SessionConfig>),
     Connect,
     SendText(String),
+    /// The user began to type a task (see `Worker::typing`).
+    Typing,
     Confirm {
         id: String,
         approved: bool,
@@ -243,6 +245,7 @@ impl Worker {
                     self.connect();
                 }
             }
+            ToWorker::Typing => self.typing(),
             ToWorker::SendText(text) => {
                 if self.session.is_none() && !self.connect() {
                     return true;
@@ -548,6 +551,23 @@ impl Worker {
             }
             Some(VoiceEvent::Listening) | Some(VoiceEvent::PauseHeard) | None => {}
         }
+    }
+
+    /// The user began to type a task: show the brain the target app now, so
+    /// it can send the prompt's start ahead (`Brain.prewarm`) and the first
+    /// command does not wait for it. Background mode only (the one mode the
+    /// brain prewarms), with a session open and no task running.
+    fn typing(&mut self) {
+        let _ = self.with_session(|s| {
+            let due = s.last_frame.elapsed() >= FRAME_EVERY;
+            if s.client.cfg.mode == Mode::Background && !s.working && !s.client.stopped() && due {
+                // Only a head start: a failed capture is no reason to end the
+                // session, and sending the task captures again.
+                let _ = s.client.capture_once();
+                s.last_frame = Instant::now();
+            }
+            Ok(())
+        });
     }
 
     fn step(&mut self) {

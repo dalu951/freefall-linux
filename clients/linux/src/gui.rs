@@ -747,6 +747,20 @@ fn connect_main(app: &Rc<App>) {
         }
     });
 
+    // The first letter of a task: the brain can prepare while you type.
+    let weak = Rc::downgrade(app);
+    let typing = Cell::new(false);
+    m.entry.connect_changed(move |e| {
+        let now = !e.text().is_empty();
+        if now
+            && !typing.replace(now)
+            && let Some(a) = weak.upgrade()
+        {
+            a.send(ToWorker::Typing);
+        }
+        typing.set(now);
+    });
+
     // Push-to-talk: the mic is open only while the button is held. With
     // hands-free talk (settings) a click opens it and the next one closes it.
     let press = gtk::GestureClick::new();

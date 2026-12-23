@@ -20,6 +20,10 @@ OLLAMA_PORT = 11434
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
 
+# Prompt tokens read from the cache and anew, tokens written, and their times.
+SERVER_TIMES = ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms", "queue_ms")
+
+
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
     if images:
@@ -121,6 +125,9 @@ class OpenAICompatibleProvider:
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+            times = ev.get("timings")
+            if isinstance(times, dict):
+                self.timing.server = {k: times[k] for k in SERVER_TIMES if type(times.get(k)) in (int, float)}
         self.timing.mark_done()
 
 

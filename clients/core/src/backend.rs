@@ -59,6 +59,19 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// Read one element of the last tree again, right before acting on it,
+    /// instead of the whole tree: Some with its current state only when the
+    /// same object still shows with the same role, name and place. None (the
+    /// default, and whenever anything differs): the session reads the tree.
+    fn recheck(
+        &mut self,
+        _target: TargetBinding,
+        _element: &AxElement,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+    ) -> Option<AxElement> {
+        None
+    }
     /// Full screen: the app whose window is active, so its elements can be
     /// pressed by name. None (the default): full screen reads no tree.
     fn active_target(&mut self) -> Option<TargetBinding> {
@@ -114,4 +127,10 @@ pub struct Backends {
 pub trait Launcher {
     /// Background opens without bringing anything forward; drive brings it forward.
     fn open(&mut self, target: &str, mode: Mode) -> Result<(), String>;
+    /// Whether process `pid` is the app `target` names, so `open` need not
+    /// wait for it to come to the front when it is there already. False (the
+    /// default) when this launcher cannot tell.
+    fn is_running_as(&self, _target: &str, _pid: u32) -> bool {
+        false
+    }
 }

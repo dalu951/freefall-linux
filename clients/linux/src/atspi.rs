@@ -172,6 +172,20 @@ pub trait Source {
     fn pid(&mut self, bus: &str) -> Option<u32>;
     fn info(&mut self, obj: &ObjRef) -> Result<NodeInfo, String>;
     fn children(&mut self, obj: &ObjRef) -> Result<Vec<ObjRef>, String>;
+    /// `info` of several objects, in order. A source that can have many
+    /// calls under way at once answers a whole row of siblings in about the
+    /// time of one.
+    fn infos(&mut self, objs: &[ObjRef]) -> Vec<Result<NodeInfo, String>> {
+        objs.iter().map(|o| self.info(o)).collect()
+    }
+    /// `children` of several objects, in order.
+    fn childrens(&mut self, objs: &[ObjRef]) -> Vec<Result<Vec<ObjRef>, String>> {
+        objs.iter().map(|o| self.children(o)).collect()
+    }
+    /// The state set alone (`NodeInfo::states`).
+    fn states(&mut self, obj: &ObjRef) -> Result<Vec<u32>, String> {
+        self.info(obj).map(|i| i.states)
+    }
     /// Text interface contents, at most `max` characters.
     fn text(&mut self, obj: &ObjRef, max: i32) -> Option<String>;
     /// The page URL of a browser document (Document attribute DocURL, or
@@ -193,6 +207,8 @@ pub trait Source {
 
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
+/// Siblings read in one batch.
+const ROW: usize = 64;
 pub const MAX_TEXT: i32 = 500;
 /// Actions tried in order for `press #N`.
 pub const PRESS_ACTIONS: [&str; 6] = ["click", "press", "activate", "toggle", "jump", "open"];
@@ -280,11 +296,11 @@ pub fn window_titles(src: &mut dyn Source, target: TargetBinding, probe: &dyn Pr
 /// its root), bound to its pid and start time. None when no app says so.
 pub fn active_app(src: &mut dyn Source, probe: &dyn ProcessProbe) -> Option<TargetBinding> {
     for app in src.apps().ok()? {
-        let active = src.children(&app).unwrap_or_default().iter().any(|w| {
-            src.info(w)
-                .map(|i| has_state(&i.states, state::ACTIVE))
-                .unwrap_or(false)
-        });
+        let active = src
+            .children(&app)
+            .unwrap_or_default()
+            .iter()
+            .any(|w| src.states(w).map(|s| has_state(&s, state::ACTIVE)).unwrap_or(false));
         if active {
             let pid = src.pid(&app.bus)?;
             return Some(TargetBinding {
@@ -322,17 +338,49 @@ impl Walk<'_> {
         ok
     }
 
-    fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
-        if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
-            return None;
+    /// Siblings in order: their infos in one batch, then the children lists
+    /// of those that are walked further in another, then each subtree.
+    fn row(&mut self, objs: &[ObjRef], depth: usize) -> Vec<Accessible> {
+        let mut out = Vec::new();
+        if depth > MAX_DEPTH {
+            return out;
         }
-        self.nodes += 1;
-        let info = self.src.info(obj).ok()?;
-        // The application root has no SHOWING state; below it, hidden
-        // subtrees (other tabs, closed menus) are skipped.
-        if depth > 0 && !has_state(&info.states, state::SHOWING) {
-            return None;
+        // Rows of a long list in parts, so the node cap also bounds the calls.
+        for part in objs.chunks(ROW) {
+            let part = &part[..part.len().min(MAX_NODES.saturating_sub(self.nodes))];
+            if part.is_empty() {
+                break;
+            }
+            self.nodes += part.len();
+            // The application root has no SHOWING state; below it, hidden
+            // subtrees (other tabs, closed menus) are skipped.
+            let shown: Vec<(ObjRef, NodeInfo)> = part
+                .iter()
+                .cloned()
+                .zip(self.src.infos(part))
+                .filter_map(|(o, i)| i.ok().map(|i| (o, i)))
+                .filter(|(_, i)| depth == 0 || has_state(&i.states, state::SHOWING))
+                .collect();
+            // Nothing under password text is asked for.
+            let open: Vec<ObjRef> = shown
+                .iter()
+                .filter(|(_, i)| !i.secure())
+                .map(|(o, _)| o.clone())
+                .collect();
+            let mut kids = self.src.childrens(&open).into_iter();
+            for (obj, info) in shown {
+                let children = if info.secure() {
+                    Vec::new()
+                } else {
+                    kids.next().and_then(Result::ok).unwrap_or_default()
+                };
+                out.push(self.node(&obj, info, children, depth));
+            }
         }
+        out
+    }
+
+    fn node(&mut self, obj: &ObjRef, info: NodeInfo, children: Vec<ObjRef>, depth: usize) -> Accessible {
         let secure = info.secure();
         let rect = info
             .extents
@@ -366,7 +414,7 @@ impl Walk<'_> {
             children: Vec::new(),
         };
         if secure {
-            return Some(a);
+            return a;
         }
         self.listed.push(Listed {
             role: norm.to_string(),
@@ -375,15 +423,12 @@ impl Walk<'_> {
             rect,
             obj: obj.clone(),
         });
-        for child in self.src.children(obj).unwrap_or_default() {
-            if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
-                continue;
-            }
-            if let Some(c) = self.node(&child, depth + 1) {
-                a.children.push(c);
-            }
-        }
-        Some(a)
+        let own: Vec<ObjRef> = children
+            .into_iter()
+            .filter(|c| c.bus == obj.bus || self.owned_by_target(&c.bus))
+            .collect();
+        a.children = self.row(&own, depth + 1);
+        a
     }
 }
 
@@ -410,7 +455,7 @@ pub fn read_tree(
     };
     let mut roots = Vec::new();
     for app in &apps {
-        if let Some(a) = w.node(app, 0) {
+        for a in w.row(std::slice::from_ref(app), 0) {
             roots.push(to_ax(&a, target));
         }
     }

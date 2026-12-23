@@ -127,6 +127,38 @@ impl DesktopLauncher {
     }
 }
 
+/// Whether a process command line (`/proc/<pid>/cmdline`, NUL-separated) is
+/// the program a desktop entry starts: the same file name, also as the script
+/// an interpreter runs (`python3 /usr/bin/app`). Wrappers that start many
+/// different apps (`env`, `flatpak`, `snap`, ...) never count.
+pub fn same_program(argv: &[String], cmdline: &[u8]) -> bool {
+    const WRAPPERS: [&str; 6] = ["env", "flatpak", "snap", "gapplication", "gtk-launch", "xdg-open"];
+    let file = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let Some(want) = argv.first().map(|p| file(p)) else {
+        return false;
+    };
+    // `python3 app.py`: the interpreter alone says nothing about the app.
+    if want.is_empty() || WRAPPERS.contains(&want.as_str()) || is_interpreter(&want) {
+        return false;
+    }
+    let mut parts = cmdline.split(|b| *b == 0).map(|p| file(&String::from_utf8_lossy(p)));
+    match parts.next() {
+        Some(p) if p == want => true,
+        Some(p) if is_interpreter(&p) => parts.next().is_some_and(|script| script == want),
+        _ => false,
+    }
+}
+
+fn is_interpreter(program: &str) -> bool {
+    ["python", "perl", "ruby", "node", "gjs", "java", "bash", "sh"]
+        .iter()
+        .any(|i| {
+            program
+                .strip_prefix(i)
+                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        })
+}
+
 /// Start without a shell, detached from our stdio; a thread reaps it.
 fn spawn_detached(argv: &[String]) -> Result<(), String> {
     let (bin, args) = argv.split_first().ok_or("open: empty command")?;
@@ -542,6 +574,28 @@ mod tests {
             Launch::App { argv, .. } => argv,
             other => panic!("not an app: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_running_process_is_matched_by_its_program_never_by_a_wrapper() {
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let calc = argv(&["gnome-calculator"]);
+        assert!(same_program(
+            &calc,
+            b"/usr/bin/gnome-calculator\0--gapplication-service\0"
+        ));
+        assert!(same_program(
+            &argv(&["/usr/bin/gedit"]),
+            b"python3.12\0/usr/bin/gedit\0"
+        ));
+        assert!(!same_program(&calc, b"/usr/bin/gnome-calendar\0"));
+        assert!(!same_program(&calc, b""));
+        // The app's name as a mere argument is not the app.
+        assert!(!same_program(&calc, b"less\0gnome-calculator\0"));
+        let flatpak = argv(&["flatpak", "run", "org.a"]);
+        assert!(!same_program(&flatpak, b"flatpak\0run\0org.b\0"));
+        assert!(!same_program(&argv(&["python3", "a.py"]), b"python3\0b.py\0"));
+        assert!(!same_program(&[], b"x\0"));
     }
 
     #[test]

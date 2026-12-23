@@ -80,12 +80,22 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// Answers `recheck` with the element as it was listed.
+    pub one_element: Rc<RefCell<bool>>,
+    /// The app in front (full screen).
+    pub active: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl Accessibility for FakeAccessibility {
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
+    }
+    fn recheck(&mut self, _t: TargetBinding, e: &AxElement, _r: [f64; 4], _f: [u32; 2]) -> Option<AxElement> {
+        self.one_element.borrow().then(|| e.clone())
+    }
+    fn active_target(&mut self) -> Option<TargetBinding> {
+        *self.active.borrow()
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
@@ -180,6 +190,8 @@ pub struct FakeHandles {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub one_element: Rc<RefCell<bool>>,
+    pub active: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -208,6 +220,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        one_element: ax.one_element.clone(),
+        active: ax.active.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

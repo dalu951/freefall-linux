@@ -22,10 +22,6 @@ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::settle::{self, Outcome, Timing};
 use crate::transport::{Incoming, Transport};
 
-/// After a command's result: how long to listen for the plan's next line
-/// before settling and capturing.
-const NEXT_COMMANDS_WAIT: Duration = Duration::from_millis(300);
-
 /// How long `open` waits for the opened app's window to become active
 /// (full screen with element tables only).
 const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
@@ -149,6 +145,14 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// Why the wait for a settled screen ended early.
+enum Ended {
+    /// The brain's next commands (or its close) are waiting in the stash.
+    Commands,
+    /// The user took over or pressed Esc twice.
+    User,
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -163,8 +167,12 @@ pub struct Client<T: Transport> {
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
-    /// Messages read early (see `next_commands_waiting`), handled first.
+    /// Messages read early (see `capture_after_action`), handled first.
     stash: VecDeque<Incoming>,
+    /// Input ran and no settled frame showed it yet: the capture's serial
+    /// from before that input. A `done` or a refused line after it must not
+    /// lose the frame.
+    unshown: Option<Option<u64>>,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
@@ -229,6 +237,7 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             stash: VecDeque::new(),
+            unshown: None,
             refusals: Vec::new(),
         }
     }
@@ -530,13 +539,11 @@ impl<T: Transport> Client<T> {
                         && self.results[results_before.min(self.results.len())..]
                             .iter()
                             .any(|r| r.ok && changes(&r.cmd_id));
-                    // The brain sends the next line of a plan as soon as this
-                    // result arrives. When it is already here, run it first: the
-                    // frame after the last line shows them all (a keypad entry
-                    // took a settled capture and a table read per key).
-                    let waiting = acted && self.next_commands_waiting()?;
-                    if acted && !waiting {
-                        self.capture_after_action(serial_before)?;
+                    if acted {
+                        self.unshown = Some(serial_before);
+                    }
+                    if let Some(serial) = self.unshown {
+                        self.capture_after_action(serial)?;
                     }
                 }
             }
@@ -754,74 +761,79 @@ impl<T: Transport> Client<T> {
     /// the next refresh. User input is still polled every few milliseconds
     /// while waiting: a takeover or Esc twice ends the wait, and no frame is
     /// sent.
-    fn capture_after_action(&mut self, serial_before: Option<u64>) -> Result<Outcome, String> {
-        const SLICE: Duration = Duration::from_millis(20);
-        let mut user_moved: Result<bool, String> = Ok(false);
-        let outcome = match serial_before {
-            Some(start) => {
-                let wait = |after: u64, timeout: Duration| -> Option<u64> {
-                    let end = Instant::now() + timeout;
-                    loop {
-                        let left = end.saturating_duration_since(Instant::now());
-                        if left.is_zero() || !matches!(user_moved, Ok(false)) {
-                            return None;
-                        }
+    ///
+    /// The brain sends the next line of a plan as soon as the result arrives.
+    /// When it comes during the wait, the wait ends (None) and that line runs
+    /// first: the frame after the last line shows them all (a keypad entry
+    /// took a settled capture and a table read per key).
+    fn capture_after_action(&mut self, serial_before: Option<u64>) -> Result<Option<Outcome>, String> {
+        const SLICE: Duration = Duration::from_millis(10);
+        let mut ended: Result<Option<Ended>, String> = self.next_commands_here().map(|c| c.then_some(Ended::Commands));
+        let mut wait = |after: Option<u64>, timeout: Duration| -> Option<u64> {
+            let end = Instant::now() + timeout;
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() || !matches!(ended, Ok(None)) {
+                    return None;
+                }
+                match after {
+                    Some(after) => {
                         if let Some(serial) = self.b.capture.wait_frame(after, left.min(SLICE)) {
                             return Some(serial);
                         }
-                        match self.poll_user() {
-                            Ok(Decision::Ignore) => {}
-                            Ok(_) => user_moved = Ok(true),
-                            Err(e) => user_moved = Err(e),
-                        }
                     }
+                    None => std::thread::sleep(left.min(SLICE)),
+                }
+                ended = match self.poll_user() {
+                    Ok(Decision::Ignore) => self.next_commands_here().map(|c| c.then_some(Ended::Commands)),
+                    Ok(_) => Ok(Some(Ended::User)),
+                    Err(e) => Err(e),
                 };
-                settle::settle(start, Timing::default(), wait, Instant::now)
             }
+        };
+        let outcome = match serial_before {
+            Some(start) => settle::settle(start, Timing::default(), |a, t| wait(Some(a), t), Instant::now),
             None => {
-                std::thread::sleep(settle::FALLBACK_DELAY);
+                wait(None, settle::FALLBACK_DELAY);
                 Outcome::Settled { frames: 0 }
             }
         };
-        if user_moved? || self.stopped {
-            return Ok(outcome);
+        match ended? {
+            // The next line runs first; the frame is still owed.
+            Some(Ended::Commands) => return Ok(None),
+            Some(Ended::User) => {
+                self.unshown = None;
+                return Ok(Some(outcome));
+            }
+            None => {}
         }
-        self.capture_once()?;
-        Ok(outcome)
+        self.unshown = None;
+        if !self.stopped {
+            self.capture_once()?;
+        }
+        Ok(Some(outcome))
     }
 
-    /// Whether the brain's next commands arrived within a short moment (a
-    /// label or other message may come first). Whatever was read is kept
-    /// for `pump`, in order.
-    fn next_commands_waiting(&mut self) -> Result<bool, String> {
-        let is_commands = |m: &Incoming| match m {
+    /// Whether the brain's next commands are here already (a label or other
+    /// message may come first). Never waits; whatever was read is kept for
+    /// `pump`, in order.
+    fn next_commands_here(&mut self) -> Result<bool, String> {
+        let ends_wait = |m: &Incoming| match m {
             Incoming::Text(t) => matches!(BrainEvent::parse(t), Ok(BrainEvent::Commands(_))),
-            _ => false,
+            Incoming::Closed => true,
+            Incoming::Binary(_) => false,
         };
-        if self.stash.iter().any(is_commands) {
+        if self.stash.iter().any(ends_wait) {
             return Ok(true);
         }
-        let end = Instant::now() + NEXT_COMMANDS_WAIT;
-        loop {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(false);
-            }
-            match self.t.recv(left)? {
-                None => return Ok(false),
-                Some(m) => {
-                    let commands = is_commands(&m);
-                    let closed = matches!(m, Incoming::Closed);
-                    self.stash.push_back(m);
-                    if commands {
-                        return Ok(true);
-                    }
-                    if closed {
-                        return Ok(false);
-                    }
-                }
+        while let Some(m) = self.t.recv(Duration::ZERO)? {
+            let ends = ends_wait(&m);
+            self.stash.push_back(m);
+            if ends {
+                return Ok(true);
             }
         }
+        Ok(false)
     }
 
     /// The sequence number of the last frame sent (0: none yet).
@@ -868,9 +880,11 @@ impl<T: Transport> Client<T> {
                 // elements, or none while the new window is still mapping.
                 let watch = self.cfg.ax_full_screen && self.cfg.mode != Mode::DryRun;
                 let before = if watch { self.b.ax.active_target() } else { None };
+                // Already in front: no other app will take over, and waiting
+                // for one cost the full bound every time.
+                let mut switched = before.is_some_and(|t| l.is_running_as(name, t.pid));
                 l.open(name, mode)?;
-                let mut switched = false;
-                if watch {
+                if watch && !switched {
                     let end = Instant::now() + OPEN_ACTIVATE_WAIT;
                     while Instant::now() < end && !self.stopped {
                         std::thread::sleep(Duration::from_millis(100));
@@ -913,8 +927,7 @@ impl<T: Transport> Client<T> {
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, _, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
+        let started = Instant::now();
         let same = |e: &AxElement| {
             e.role == el.role
                 && (
@@ -933,7 +946,19 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        // The one object first; the whole tree only when it changed or the
+        // backend cannot read one alone.
+        let one = self.b.ax.recheck(target, &el, m.region, m.frame).filter(same);
+        let read = if one.is_some() { "element" } else { "tree" };
+        let current = match one {
+            Some(e) => e,
+            None => {
+                let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                let (now, _) = privacy::element_table(&tree, target, m.frame);
+                now.into_iter().find(same).ok_or("stale_target")?
+            }
+        };
+        let check_ms = started.elapsed().as_millis() as u64;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -966,8 +991,11 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
+        let acting = Instant::now();
         let via = self.b.ax.act(target, &current, &action)?;
-        Ok(json!({ "via": via, "element": read_back }))
+        // Where a slow press spent its time (the brain logs it, no model sees it).
+        let ms = json!({ "check": check_ms, "act": acting.elapsed().as_millis() as u64, "read": read });
+        Ok(json!({ "via": via, "element": read_back, "ms": ms }))
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

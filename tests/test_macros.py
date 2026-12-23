@@ -5,9 +5,10 @@ import json
 
 import pytest
 
+from freefall.act.executor import ExecResult
 from freefall.decide.fake import FakeDecider
 from freefall.elements import ElementStore, parse_table
-from freefall.macros import Macros, portable, screen_state, task_key
+from freefall.macros import Macros, parts, portable, screen_state, task_key
 from freefall.types import Frame
 
 from test_brain import DISPLAY, make
@@ -159,3 +160,75 @@ def test_a_damaged_result_is_dropped_but_the_steps_stay(tmp_path):
     (tmp_path / "macros.jsonl").write_text(json.dumps(row) + "\n")
     m = Macros(tmp_path / "macros.jsonl")
     assert m.get("a", "s") and not m.finished("a", "s", frozenset(), frozenset())
+
+
+# ------------------------------------------------- runs that open an app first
+def button(name, n=1):
+    return dict(n=n, role="AXButton", title=name, x=4, y=4 + 20 * n, w=30, h=14)
+
+
+def play_open(macros, script, app, wait=0.0, after_open=None):
+    """`add it up` with an `open` line first. app: the elements of the opened
+    app, shown `wait` seconds after the open; pressing 7 shows its result."""
+    brain, provider, backend, _ = make(script, FakeDecider({"risk": 0, "step_done": 0.9}), dry_run=False)
+    brain.macros, brain.macro_scope = macros, "s"
+    screen = Screen(brain, backend, ["desk"], [])
+    ran = []
+
+    def show(els):
+        b = brain
+        f = b.ring.push(Frame(b"\xff\xd8" + repr(els).encode(), 1280, 831, b.clock.now(), display=DISPLAY))
+        data = dict(table=f"t{f.seq}", frame_seq=f.seq, frame=[1280, 831], elements=els)
+        screen.store.put(parse_table(data))
+
+    async def execute(cmd, frame):
+        if cmd.verb != "done":
+            ran.append(cmd.as_written)
+        posted = brain.clock.now()
+        if cmd.verb == "open":
+            if after_open is not None:
+                after_open(brain)
+            show([button("Loading")])
+            asyncio.get_running_loop().call_later(wait, show, app)
+        elif cmd.verb == "el_press":
+            show([*app, label("7", 9)])
+        return ExecResult(cmd, posted_t=posted)
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("add it up"))
+    return result, len(provider.calls), ran
+
+
+OPEN_RUN = ['open "Calc"\n', 'press "7"\ndone "ok"\n']
+STEPS = ['open "Calc"', 'press "7"']
+
+
+def test_lines_after_an_open_are_a_part_of_their_own():
+    assert parts(STEPS) == [STEPS[:1], STEPS[1:]]
+    assert parts(['press "a"', *STEPS, "press enter"]) == [['press "a"', STEPS[0]], [STEPS[1], "press enter"]]
+    assert parts(STEPS[:1]) == [STEPS[:1]]
+
+
+def test_a_run_that_opens_an_app_plays_back_whole(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    assert play_open(m, OPEN_RUN, [button("7")])[1] == 2
+    # Played back: the model only judges the end, and later not even that.
+    _, calls, ran = play_open(m, DONE, [button("7")], wait=0.3)  # the app takes a moment
+    assert (calls, ran) == (1, STEPS)
+    result, calls, ran = play_open(m, DONE, [button("7")], wait=0.3)
+    assert (result.status, calls, ran) == ("done", 0, STEPS)
+
+
+def test_the_model_takes_over_when_the_opened_app_looks_different(tmp_path, monkeypatch):
+    monkeypatch.setattr("freefall.brain.loop.MACRO_OPEN_WAIT_S", 0.2)
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add it up", "s", STEPS)
+    _, calls, ran = play_open(m, DONE, [button("8")])
+    assert calls == 1 and ran == STEPS[:1]
+
+
+def test_an_interrupt_ends_the_playback(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add it up", "s", STEPS)
+    _, calls, ran = play_open(m, DONE, [button("7")], after_open=lambda b: b.interrupt("user input"))
+    assert calls == 1 and ran == STEPS[:1]

@@ -56,6 +56,18 @@ def portable(lines: list[str]) -> bool:
     return 0 < len(lines) <= MAX_LINES and all(PORTABLE.fullmatch(line.strip()) for line in lines)
 
 
+def parts(lines: list[str]) -> list[list[str]]:
+    """The lines to play back together. A new part starts after an `open`:
+    what follows is meant for the app it opens, and an element's name can only
+    be found once that app is on screen."""
+    out: list[list[str]] = [[]]
+    for i, line in enumerate(lines):
+        out[-1].append(line)
+        if line.lower().startswith("open ") and i + 1 < len(lines):
+            out.append([])
+    return out
+
+
 def screen_state(table) -> frozenset[str] | None:
     """What an element table says (not what it offers to press): each text and
     each field value, hashed. None (unknown) for no table or one cut at its

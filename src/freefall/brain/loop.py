@@ -63,6 +63,7 @@ from ..safety.gate import (
     presses_focus,
 )
 from ..safety.acting import acting
+from ..macros import parts as macro_parts
 from ..macros import screen_state
 from ..task_examples import render as render_examples
 from ..safety.killswitch import KillSwitch
@@ -278,6 +279,8 @@ MAX_CHANGED_SHARE = 0.4
 FIRST_TABLE_WAIT_S = 2.0
 # How long a turn waits for the warm-up the last turn sent.
 WARM_WAIT_S = 2.0
+# How long a learned run waits for the app it opened before the model looks.
+MACRO_OPEN_WAIT_S = 3.0
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -626,7 +629,8 @@ class Brain:
         # Learned runs (macros.Macros): a task that worked before plays back
         # its action lines as the first turn. macro_scope: the app and mode.
         self.macros = macros
-        self._state_before: frozenset[str] | None = None  # screen_state when the task started
+        self._macro_parts: list[list[str]] = []  # what is left to play back, one part per turn
+        self._state_before: frozenset[str] | None = None  # screen_state at the first turn with a table
         self.macro_scope = ""
         # Experimental shadow guesser of the next line (next_step.Shadow); None = off.
         self.next_step = next_step
@@ -2118,7 +2122,7 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
-        if turn == 1 and self.macros is not None:
+        if self._state_before is None and self.macros is not None:
             self._state_before = screen_state(table)
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -2242,10 +2246,12 @@ class Brain:
         )
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        if turn == 1 and self._macro:
-            # A learned run: its lines now, the model takes over from turn 2.
-            self._log("macro_replay", lines=len(self._macro))
-            stream = replay("\n".join(self._macro) + "\n")
+        replayed = bool(self._macro_parts)
+        if replayed:
+            # A learned run: its lines now, the model takes over after them.
+            part = self._macro_parts.pop(0)
+            self._log("macro_replay", lines=len(part))
+            stream = replay("\n".join(part) + "\n")
         else:
             stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
@@ -2401,7 +2407,6 @@ class Brain:
             restarts=guard.restarts,
             server=getattr(pt, "server", None),
         )
-        replayed = turn == 1 and bool(self._macro)
         if (
             head
             and head != self._warmed_head
@@ -3020,20 +3025,59 @@ class Brain:
             return None
         return screen_state(await self.elements.wait_for(frame.seq, frame.width, frame.height))
 
+    def _macro_on_track(self) -> bool:
+        """Every line played back so far ran, and nothing else did."""
+        due = len(self._macro) - sum(map(len, self._macro_parts))
+        ran = [c for c in self.confirmed if c.endswith(" (ok)")]
+        return (
+            len(ran) == due
+            and len(self.confirmed) == due
+            and not self._refused_turn
+            and not self.killswitch.stopped
+            and not self.interrupted.is_set()
+            and not self._app_check()
+        )
+
+    async def _macro_goes_on(self) -> bool:
+        """The next part of a learned run can play: the app the last line
+        opened shows the first element it names. A slow start gets
+        MACRO_OPEN_WAIT_S; after that the model looks."""
+        named = next((line for line in self._macro_parts[0] if line.lower().startswith('press "')), None)
+        if named is None:
+            return self._macro_on_track()
+        if self.elements is None or self._seq_at_mutation is None:
+            return False
+        # Only a table read after the `open`: the app before it may have an
+        # element of the same name.
+        seq = self._seq_at_mutation + 1
+        end = self.clock.now() + MACRO_OPEN_WAIT_S
+        while self._macro_on_track() and self.clock.now() < end:
+            frame = self.ring.newest()
+            if frame is not None and frame.seq >= seq:
+                table = await self.elements.wait_for(frame.seq, frame.width, frame.height, first=True)
+                if (
+                    table is not None
+                    and table.frame_seq >= seq
+                    and not isinstance(
+                        parse_line(named, width=frame.width, height=frame.height, elements=table),
+                        Rejected,
+                    )
+                ):
+                    return self._macro_on_track()
+            await asyncio.sleep(0.05)
+        return False
+
     async def _macro_finished(self) -> bool:
         """The learned steps all ran and show the result the model judged done
         in earlier runs (Macros.finished): no need to ask it again."""
-        ran = [c for c in self.confirmed if c.endswith(" (ok)")]
-        if (
-            len(ran) != len(self._macro)
-            or len(self.confirmed) != len(ran)
-            or self._refused_turn
-            or self.killswitch.stopped
-            or self.interrupted.is_set()
-            or self._app_check()
-        ):
+        if self._macro_parts or not self._macro_on_track():
             return False
         return self.macros.finished(self.task, self.macro_scope, self._state_before, await self._screen_state())
+
+    def _view(self) -> tuple:
+        """What a judge sees now: the picture and the element table."""
+        frame = self.ring.newest()
+        return (frame.jpeg if frame else None, getattr(self.elements, "latest", None))
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
@@ -3207,6 +3251,7 @@ class Brain:
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
             else None
         )
+        self._macro_parts = macro_parts(self._macro) if self._macro else []
         if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
             self._translating = asyncio.ensure_future(self._english(task))
@@ -3231,6 +3276,7 @@ class Brain:
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
+        plays_on = True  # the next part of a learned run may play
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -3244,6 +3290,10 @@ class Brain:
                 if ended is not None:
                     result.status, result.summary, result.error = ended
                     break
+                plays_on = False
+            if not plays_on:
+                self._macro_parts = []  # a learned run goes on only right after its last part worked
+            plays_on = False
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
@@ -3260,6 +3310,7 @@ class Brain:
                 and not (self._turn_verbs and self._turn_verbs <= {"open", "wait", "say", "note"})
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 # A learned task that ends in a reply: the steps are not all of it.
+                and not self._macro_parts  # nor are they before the last one ran
                 and not (self._macro and self.macros.speaks(self.task, self.macro_scope))
                 and not self._retyped  # typing the same text again is not progress (public #1313)
                 and self.cfg.early_done_threshold is not None
@@ -3270,6 +3321,8 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
+                early_view = self._view()
+            early_p = None
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -3286,6 +3339,7 @@ class Brain:
             self._turn_commands = 0
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
+            playing = bool(self._macro_parts)
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
@@ -3295,6 +3349,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
+                early_p = p
                 if p is not None and p >= self.cfg.early_done_threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
@@ -3439,7 +3494,20 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if (
+                    self.cfg.verify_done
+                    and early_p is not None
+                    and early_p >= self.cfg.done_threshold
+                    and not acted
+                    and not self._frames_held_now()
+                    and early_view == self._view()
+                ):
+                    # step_done just judged this very screen, on the stricter
+                    # question (the whole task): the same answer, not a second call.
+                    p = early_p
+                    self._log("done_check", ok=True, reason="judged before this turn", p=p)
+                else:
+                    p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -3475,7 +3543,10 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             unchanged = await self._settle()
-            if turn == 1 and self._macro and not unchanged and await self._macro_finished():
+            if playing and self._macro_parts:
+                # False: the model takes over from what is on screen.
+                plays_on = await self._macro_goes_on()
+            elif playing and not unchanged and await self._macro_finished():
                 result.status = "done"
                 result.summary = "Played back the learned steps; the screen shows the same result as before"
                 self._log("macro_done", lines=len(self._macro))

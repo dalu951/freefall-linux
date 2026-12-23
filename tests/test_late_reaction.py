@@ -24,6 +24,10 @@ class Judge(FakeDecider):
         return await super().decide(questions, text=text, images=images, state=state)
 
 
+def asked(decider) -> bool:
+    return any("step_done" in call["questions"] for call in decider.calls)
+
+
 def run(script, after, table_late=0.0):
     """after: (seconds after the key, text shown). Returns (result, provider, decider, keys that ran)."""
     brain, provider, _, decider = make(script, Judge({"risk": 0}), dry_run=False, max_turns=2)
@@ -78,3 +82,31 @@ def test_the_judge_reads_the_table_that_follows_its_frame():
     result, _, decider, _ = run([SUM, DONE], [(0.02, "19")], table_late=0.05)
     asked = [c["text"] for c in decider.calls if c["questions"] == ["step_done"]]
     assert result.status == "done" and len(asked) == 1 and '"19"' in asked[0]
+
+
+EXPECT = SUM + 'expect "19"\n'
+
+
+def test_the_predicted_result_on_screen_ends_the_task_without_asking():
+    result, provider, decider, ran = run([EXPECT, DONE], [(0.02, "19")])
+    assert result.status == "done" and "19" in result.summary and ran == ["press ctrl+a"]
+    assert len(provider.calls) == 1 and not asked(decider)
+
+
+def test_the_predicted_result_may_come_late():
+    result, _, _, ran = run([EXPECT, "press ctrl+b\n", "press ctrl+b\n"], [(0.02, "12+7"), (0.2, "19")])
+    assert result.status == "done" and ran == ["press ctrl+a"]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        SUM + 'expect "1"\n',  # not what the app shows
+        SUM + 'expect "0"\n',  # was there before
+        'expect "19"\n' + SUM,  # not about the last line
+        'type "19"\nexpect "19"\n',  # only what was typed
+    ],
+)
+def test_other_predictions_leave_it_to_the_judge(plan):
+    _, _, decider, _ = run([plan, DONE], [(0.02, "19")])
+    assert asked(decider)

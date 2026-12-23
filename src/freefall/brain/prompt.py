@@ -162,7 +162,9 @@ LINUX_BACKGROUND_HINT = (
     "To press several named buttons in a row, list them in one press line. To enter a calculation, press the "
     'keypad buttons in the order the characters are written: 12+7 is press "1" "2" "+" "7" "=". When the '
     'display field already holds something, press "C" first: press "C" "1" "2" "+" "7" "=". Press = once: a second = repeats '
-    "the last operation. Then read the result from the elements or the screenshot and finish with done."
+    "the last operation. When these lines finish the whole task and you know the exact text the app will then "
+    'show, end with one more line saying it: expect "19". The task is over as soon as that text appears; '
+    "otherwise read the result from the elements or the screenshot and finish with done."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"

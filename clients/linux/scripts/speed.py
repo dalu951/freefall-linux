@@ -51,7 +51,7 @@ class StandIn(BaseHTTPRequestHandler):
     after a fixed time per request."""
 
     protocol_version = "HTTP/1.1"
-    plan_s, judge_s = 0.6, 0.4
+    plan_s, judge_s, expects = 0.6, 0.4, True
 
     def log_message(self, *a):
         pass
@@ -85,7 +85,7 @@ class StandIn(BaseHTTPRequestHandler):
             keys = ["C", *str(a), "+", *str(b), "="]
             acted = 'press "' in text.rsplit("Confirmed commands:", 1)[-1][:60]
             if not acted:
-                out = "".join(f'press "{k}"\n' for k in keys)
+                out = "press " + " ".join(f'"{k}"' for k in keys) + (f'\nexpect "{a + b}"\n' if self.expects else "\n")
             else:
                 out = 'done "ok"\n' if f'"{a + b}"' in text else "wait 300\n"
         chunk = json.dumps({"choices": [{"delta": {"content": out}}]})
@@ -153,6 +153,7 @@ class Run:
         config = args.config
         if config is None:
             StandIn.plan_s, StandIn.judge_s = args.plan_ms / 1000, args.judge_ms / 1000
+            StandIn.expects = not args.no_expect
             server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
             server.handle_error = lambda *a: None  # the brain hangs up on answers it no longer needs
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -214,7 +215,7 @@ class Run:
             elif kind == "decision":
                 names = ", ".join(f"{a['name']}={a.get('probability', a.get('score'))}" for a in r["answers"])
                 print(f"    {t:6.2f} judged {names} in {r['ms']:.0f} ms {r.get('server') or ''}")
-            elif kind in ("macro_replay", "macro_done", "early_done", "late_reaction", "run_done"):
+            elif kind in ("macro_replay", "macro_done", "early_done", "expected", "late_reaction", "run_done"):
                 print(f"    {t:6.2f} {kind} {r.get('error') or ''}")
 
 
@@ -223,6 +224,7 @@ def main() -> int:
     ap.add_argument("--config", type=Path, help="the brain's config with your own model (default: a stand-in model)")
     ap.add_argument("--plan-ms", type=float, default=600, help="stand-in model: time per plan")
     ap.add_argument("--judge-ms", type=float, default=400, help="stand-in model: time per check")
+    ap.add_argument("--no-expect", action="store_true", help="stand-in model: do not predict the result")
     ap.add_argument("--new", type=int, default=3, help="sums asked once")
     ap.add_argument("--known", type=int, default=3, help="repeats of one sum after it was learned")
     ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")

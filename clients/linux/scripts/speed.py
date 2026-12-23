@@ -4,6 +4,7 @@ chain: the real client, the real brain and a real window.
 
     python3 clients/linux/scripts/speed.py                      # stand-in model
     python3 clients/linux/scripts/speed.py --config FILE        # your own model
+    python3 clients/linux/scripts/speed.py --cosmic               # as on a COSMIC (Wayland) desktop
     python3 clients/linux/scripts/speed.py --brain-src OTHER/src --client OTHER/freefall-linux
 
 Nothing shows up on your desktop and nothing of yours is touched: the run has
@@ -15,6 +16,10 @@ Each task is checked against what the keypad shows at the end: a fast wrong
 answer counts as wrong. "new" tasks are sums nobody asked for before; "known"
 ones are two sums asked in turn, which the brain learned and plays back;
 "again" is the last one once more, its result still on screen.
+
+With `--cosmic` a cosmic-comp of its own runs inside that hidden display, and
+the keypad and the client use Wayland there: the client reads the window
+through the compositor, as on a real COSMIC desktop.
 
 Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --toolkit gtk3, or qt6 with PyQt6), a Python
 with the brain installed (--python, default: this checkout's .venv) and the
@@ -132,6 +137,27 @@ class Run:
             raise SystemExit("Xvfb did not start")
         return f":{number}"
 
+    def cosmic(self, env: dict) -> dict:
+        """A compositor inside the hidden display, and the variables that lead
+        to it. No system bus: it is not to speak to the login manager."""
+        home = self.dir / "compositor"
+        home.mkdir()
+        own = dict(env, HOME=str(home), XDG_CONFIG_HOME=str(home / "c"), XDG_STATE_HOME=str(home / "s"))
+        own.update(COSMIC_BACKEND="winit", DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={home}/none")
+        p = self.start("compositor", [self.args.compositor], own)
+        run_dir = Path(env["XDG_RUNTIME_DIR"])
+        for _ in range(200):
+            found = [f.name for f in run_dir.glob("wayland-*") if f.is_socket()]
+            if found:
+                wayland = dict(env, WAYLAND_DISPLAY=found[0], XDG_SESSION_TYPE="wayland", XDG_CURRENT_DESKTOP="COSMIC")
+                wayland.update(GDK_BACKEND="wayland", QT_QPA_PLATFORM="wayland")
+                del wayland["DISPLAY"]
+                return wayland
+            if p.poll() is not None:
+                break
+            time.sleep(0.05)
+        raise SystemExit(f"{self.args.compositor} did not start; see {self.dir}/compositor.log (--keep)")
+
     def main(self) -> int:
         args = self.args
         env = dict(os.environ, DISPLAY=self.display(), GDK_BACKEND="x11", GTK_A11Y="atspi", NO_AT_BRIDGE="0")
@@ -147,6 +173,8 @@ class Run:
         prop = ["org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"]
         bus = ["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", *prop]
         subprocess.run(bus, env=env, check=True, stdout=subprocess.DEVNULL)
+        if args.cosmic:
+            env = self.cosmic(env)
         status = self.dir / "keypad.txt"
         late = ["--late-ms", str(args.late_ms)]
         fixture = ROOT / "clients/linux/fixtures/keypad.py"
@@ -231,6 +259,8 @@ def main() -> int:
     ap.add_argument("--new", type=int, default=3, help="sums asked once")
     ap.add_argument("--known", type=int, default=3, help="repeats of one sum after it was learned")
     ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")
+    ap.add_argument("--cosmic", action="store_true", help="run on Wayland, in a hidden cosmic-comp")
+    ap.add_argument("--compositor", default="cosmic-comp", help="path of cosmic-comp (for --cosmic)")
     ap.add_argument("--late-ms", type=int, default=0, help="the keypad shows results this much later (a slow app)")
     ap.add_argument("--client", default=str(ROOT / "clients/target/release/freefall-linux"))
     ap.add_argument("--brain-src", type=Path, default=ROOT / "src", help="src folder of the brain to measure")

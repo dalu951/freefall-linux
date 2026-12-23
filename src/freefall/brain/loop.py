@@ -24,6 +24,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.ring import shows_after
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -2357,12 +2358,11 @@ class Brain:
                 text_parts.append(chunk)
                 if line_start is None and chunk.strip():
                     line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
+                parsed = parser.feed(chunk)
+                if parsed:
                     handle(parsed, now, line_start)
+                if parsed or "\n" in chunk:
                     line_start = now if parser.buffer.strip() else None
-                else:
-                    parser.feed(chunk)
             else:
                 if guard.missing:
                     # A gap that was never filled: the lines after it never run.
@@ -3098,6 +3098,18 @@ class Brain:
             return False
         return self.macros.finished(self.task, self.macro_scope, self._state_before, await self._screen_state())
 
+    async def _macro_result_stands(self) -> bool:
+        """A playback ended on the very screen it began with, the learned
+        result on it (the same sum asked twice): no change will come, so do not
+        wait for one. That proves nothing by itself: the judge still looks."""
+        if self._macro_parts or not self._macro_on_track() or self._last_dispatch_t is None:
+            return False
+        t, client_t = self._last_dispatch_t, self._last_dispatch_client_t
+        if await self.ring.wait_for(lambda f: shows_after(f, t, client_t), self.cfg.app_response_timeout_s) is None:
+            return False
+        now = await self._screen_state()
+        return self.macros.stands(self.task, self.macro_scope, self._state_before, now)
+
     async def _late_reaction(self) -> None:
         """Returns when the app shows something new in answer to the last
         action after this turn was already asked for: it reacted later than
@@ -3637,7 +3649,10 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            unchanged = await self._settle()
+            stands = playing and await self._macro_result_stands()
+            if stands:
+                self._last_mutating_cmd = None
+            unchanged = not stands and await self._settle()
             if playing and self._macro_parts:
                 # False: the model takes over from what is on screen.
                 plays_on = await self._macro_goes_on()

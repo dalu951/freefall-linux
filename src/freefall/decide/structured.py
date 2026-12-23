@@ -4,6 +4,7 @@ import json
 import re
 from time import perf_counter
 
+from ..commands import without_markup
 from ..providers.base import Message, Provider
 from .base import Answer, Question
 
@@ -155,7 +156,7 @@ class StructuredDecider:
 
     async def _ask(self, messages, images, max_tokens: int) -> str:
         chunks = [chunk async for chunk in self.provider.stream(messages, images=images, max_tokens=max_tokens)]
-        raw = "".join(chunks).strip()
+        raw = without_markup("".join(chunks).strip())
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
         return raw

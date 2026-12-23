@@ -1,0 +1,80 @@
+"""An app that reacts after the next turn was asked for (brain/loop.py)."""
+
+import asyncio
+
+import pytest
+
+from freefall.act.executor import ExecResult
+from freefall.decide.fake import FakeDecider
+from freefall.elements import ElementStore, parse_table
+from freefall.types import Frame
+
+from test_brain import DISPLAY, make
+
+PLAN_S = 0.3
+SUM = "press ctrl+a\n"
+DONE = 'done "ok"\n'
+
+
+class Judge(FakeDecider):
+    """Done only when the text it is given shows the result."""
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        self.answers["step_done"] = 0.95 if '"19"' in text else 0.05
+        return await super().decide(questions, text=text, images=images, state=state)
+
+
+def run(script, after, table_late=0.0):
+    """after: (seconds after the key, text shown). Returns (result, provider, decider, keys that ran)."""
+    brain, provider, _, decider = make(script, Judge({"risk": 0}), dry_run=False, max_turns=2)
+    provider.first_token_s = PLAN_S
+    decider.delay_s = 0.1
+    store = brain.elements = ElementStore()
+    ran = []
+
+    def show(text):
+        f = brain.ring.push(Frame(b"\xff\xd8" + text.encode(), 1280, 831, brain.clock.now(), display=DISPLAY))
+        els = [dict(n=1, role="AXStaticText", value=text, x=4, y=4, w=80, h=14)]
+        table = parse_table(dict(table=f"t{f.seq}", frame_seq=f.seq, frame=[1280, 831], elements=els))
+        if table_late and ran:
+            asyncio.get_running_loop().call_later(table_late, store.put, table)
+        else:
+            store.put(table)
+
+    async def execute(cmd, frame):
+        posted = brain.clock.now()
+        if cmd.verb != "done":
+            ran.append(cmd.as_written)
+            for delay, text in after:
+                asyncio.get_running_loop().call_later(delay, show, text)
+        return ExecResult(cmd, posted_t=posted)
+
+    brain.executor.execute = execute
+    show("0")
+    return asyncio.run(brain.run("add it up")), provider, decider, ran
+
+
+def test_a_late_result_ends_the_task_without_acting_on_the_old_screen():
+    # The model would press again on the screen without the result.
+    script = [SUM, "press ctrl+b\n", "press ctrl+b\n"]
+    result, provider, _, ran = run(script, [(0.02, "12+7"), (0.2, "19")])
+    assert result.status == "done" and ran == ["press ctrl+a"]
+    assert len(provider.calls) == 3  # the second was dropped, the third overtaken by the judge
+
+
+@pytest.mark.parametrize("texts", [["10:41", "10:42"], ["a 0:07 / 3:15", "a 0:08 / 3:15"]])
+def test_a_clock_is_no_reaction(texts):
+    _, provider, _, _ = run([SUM, DONE], [(0.02, texts[0]), (0.2, texts[1])])
+    assert len(provider.calls) == 2
+
+
+def test_an_app_that_never_rests_plans_a_turn_again_only_once():
+    after = [(0.02 + 0.07 * i, f"step {i}") for i in range(30)]
+    result, provider, _, ran = run([SUM, DONE], after)
+    assert len(provider.calls) == 3 and ran == ["press ctrl+a"] and result.turns == 2
+
+
+def test_the_judge_reads_the_table_that_follows_its_frame():
+    result, _, decider, _ = run([SUM, DONE], [(0.02, "19")], table_late=0.05)
+    asked = [c["text"] for c in decider.calls if c["questions"] == ["step_done"]]
+    assert result.status == "done" and len(asked) == 1 and '"19"' in asked[0]

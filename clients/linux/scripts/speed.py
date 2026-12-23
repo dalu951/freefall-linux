@@ -133,7 +133,13 @@ class Run:
     def main(self) -> int:
         args = self.args
         env = dict(os.environ, DISPLAY=self.display(), GDK_BACKEND="x11", GTK_A11Y="atspi", NO_AT_BRIDGE="0")
+        # Nothing leads back to the user's own desktop: on Wayland the client
+        # would ask its portal to share the screen.
         env.pop("WAYLAND_DISPLAY", None)
+        run_dir = self.dir / "run"
+        run_dir.mkdir(mode=0o700)
+        env.update(XDG_SESSION_TYPE="x11", XDG_RUNTIME_DIR=str(run_dir))
+        env.pop("AT_SPI_BUS_ADDRESS", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", GSK_RENDERER="cairo", GTK_MODULES="gail:atk-bridge")
         prop = ["org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"]
         bus = ["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", *prop]

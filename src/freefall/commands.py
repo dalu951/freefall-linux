@@ -665,7 +665,29 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
 
 
 # Special tokens of chat templates, never part of a command.
-TEMPLATE_TOKENS = re.compile(r"<\|(?:im_start|im_end|endoftext|eot_id|end)\|>")
+TEMPLATE_TOKENS = re.compile(r"<\|(?:im_start|im_end|endoftext|eot_id|end|start|message|eom|eot)\|>")
+# Muse Glimmer addresses each message to someone, and takes our commands for
+# recipients: `<|start|>assistant to=press "C"<|eom|><|start|>assistant to=...`,
+# all on one line. Each message is a line of its own, run as soon as it ends.
+MESSAGE_START = re.compile(r"(?<=[^\n])(?=<\|start\|>)")
+MESSAGE_END = re.compile(r"<\|(?:eom|eot)\|>(?=[^\n]|$)")
+MESSAGE_HEADER = re.compile(r"\s*<\|start\|>\s*assistant\b(?:\s+to=)?\s*")
+MESSAGE_TO = re.compile(r"(self|user)\s*(?:<\|message\|>|$)")
+# The same model with its markup lost on the way: the first command sticks to
+# the sentence before it (`I clear it first.press "C"`).
+STUCK_COMMAND = re.compile(
+    r"""^([^"]*[.!?:\u2026])((?:press|type|click|double|drag|scroll|hold|focus|open|inspect)\s+(?:["#]|\d).*)$""", re.S
+)
+
+_THOUGHT = re.compile(r"<\|start\|>\s*assistant\s+to=self\b.*?(?:<\|(?:eom|eot)\|>|$)", re.S)
+_ADDRESS = re.compile(r"<\|start\|>\s*assistant\b(?:\s+to=user\b)?")
+
+
+def without_markup(reply: str) -> str:
+    """A whole reply that is an answer, not commands, without message markup."""
+    if "<|" not in reply:
+        return reply
+    return TEMPLATE_TOKENS.sub("", _ADDRESS.sub("", _THOUGHT.sub("", reply))).strip()
 
 
 @dataclass
@@ -685,6 +707,19 @@ class LineParser:
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
     in_tool_call: bool = False
+    in_thought: bool = False  # inside a message the model wrote to itself
+
+    def _drop_header(self, line: str) -> str:
+        """The text of one message without its address; "" for a thought."""
+        if m := MESSAGE_HEADER.match(line):
+            line = line[m.end() :]
+            to = MESSAGE_TO.match(line)
+            self.in_thought = to is not None and to[1] == "self"
+            line = line[to.end() :] if to else line.replace("<|message|>", " ", 1)
+        thought = self.in_thought
+        if line.rstrip().endswith(("<|eom|>", "<|eot|>")):
+            self.in_thought = False
+        return "" if thought else line
 
     def _drop_template(self, line: str) -> str:
         """Drop chat-template text some open models leak into plain output
@@ -719,6 +754,8 @@ class LineParser:
 
     def feed(self, chunk: str) -> list[Parsed]:
         self.buffer += chunk
+        if "|>" in self.buffer:
+            self.buffer = MESSAGE_START.sub("\n", MESSAGE_END.sub(lambda m: m[0] + "\n", self.buffer))
         out: list[Parsed] = []
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
@@ -730,7 +767,12 @@ class LineParser:
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
-        line = self._drop_template(line)
+        line = self._drop_template(self._drop_header(line))
+        if stuck := STUCK_COMMAND.match(line):
+            # Only a sentence in front: a line that is a command stays whole.
+            if parse_line(stuck[1], elements=self.elements) is None:
+                self.prose.append(stuck[1].strip())
+                line = stuck[2]
         stripped = line.strip()
         if not stripped:
             return []

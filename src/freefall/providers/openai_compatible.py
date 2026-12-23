@@ -23,6 +23,25 @@ OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 # Prompt tokens read from the cache and anew, tokens written, and their times.
 SERVER_TIMES = ("cache_n", "prompt_n", "prompt_ms", "predicted_n", "predicted_ms", "queue_ms")
 
+# The same times as some gateways name them, in seconds.
+SECONDS = {"prefill_s": "prompt_ms", "decode_s": "predicted_ms", "queue_s": "queue_ms"}
+
+
+def server_times(times: dict, usage: dict) -> dict:
+    """The known times of a reply; anything odd is left out."""
+
+    def is_number(v) -> bool:
+        return type(v) in (int, float)
+
+    out = {k: times[k] for k in SERVER_TIMES if is_number(times.get(k))}
+    for name, ms in SECONDS.items():
+        if is_number(times.get(name)):
+            out.setdefault(ms, round(times[name] * 1000, 1))
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and is_number(details.get("cached_tokens")):
+        out.setdefault("cache_n", details["cached_tokens"])
+    return out
+
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
@@ -125,9 +144,10 @@ class OpenAICompatibleProvider:
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
-            times = ev.get("timings")
+            # Beside the choices (llama.cpp) or inside usage (some gateways).
+            times = ev.get("timings") or (usage or {}).get("timings")
             if isinstance(times, dict):
-                self.timing.server = {k: times[k] for k in SERVER_TIMES if type(times.get(k)) in (int, float)}
+                self.timing.server = server_times(times, usage or {})
         self.timing.mark_done()
 
 

@@ -132,6 +132,13 @@ class Macros:
             return False
         return now - before == result
 
+    def stands(self, task: str, scope: str, before: frozenset[str] | None, now: frozenset[str] | None) -> bool:
+        """The screen says what it said before the playback, and the learned
+        result is part of it. One good run is enough here: this only ends a
+        wait, the judge still looks."""
+        result, _ = self.results.get(task_key(task, scope), (frozenset(), 0))
+        return bool(result) and now is not None and now == before and result <= now
+
     def learn(self, task: str, scope: str, lines: list[str], result: Iterable[str] = (), spoken: bool = False) -> bool:
         """Keep a run the model judged done; False when its lines are not
         portable. result: what appeared on screen during it (`screen_state`);

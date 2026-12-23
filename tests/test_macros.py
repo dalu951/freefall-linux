@@ -8,7 +8,7 @@ import pytest
 from freefall.act.executor import ExecResult
 from freefall.decide.fake import FakeDecider
 from freefall.elements import ElementStore, parse_table
-from freefall.macros import Macros, parts, portable, screen_state, task_key
+from freefall.macros import Macros, filled, parts, portable, screen_state, task_key, template
 from freefall.types import Frame
 
 from test_brain import DISPLAY, make
@@ -405,3 +405,115 @@ def test_a_try_that_went_wrong_is_not_learned(tmp_path):
     assert kept("8+5=kC8+5=k", [0, 4, 5, 10], [0, 1, 2], answers=[4, 10]) == "C8+5=k"
     assert kept("8+5=k", [0, 4], [0], answers=[4]) == "8+5=k"
     assert kept("8+5=xC8+5=", [0, 4, 5], [0]) == "8+5=xC8+5="  # x answered no dialog
+
+
+# ---------------------------------------------------- the same task with other numbers
+def keys(names):
+    return [f'press "{n}"' for n in names]
+
+
+def test_a_task_with_other_numbers_is_done_like_two_learned_ones(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add 12 and 7", "s", keys("C12+7="))
+    assert m.alike("add 33 and 22", "s") is None  # one could be chance
+    m.learn("add 19 and 12", "s", keys("C19+12="))
+    assert m.alike("Add 33 and 22.", "s") == keys("C33+22=")
+    assert m.alike("add 5 and 5", "s") == keys("C5+5=")
+    assert m.alike("add 33 and 22", "other") is None and m.alike("subtract 33 and 22", "s") is None
+    assert m.get("add 33 and 22", "s") is None
+
+
+def test_only_two_that_were_done_the_same_way_count(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("take 5 from 12", "s", keys("12-5="))
+    m.learn("take 12 from 30", "s", keys("12-30="))  # the other way round
+    assert m.alike("take 1 from 2", "s") is None
+    m.learn("take 7 from 90", "s", keys("90-7="))
+    assert m.alike("take 1 from 24", "s") == keys("24-1=")
+    # Of two ways the one that also clears.
+    m.learn("take 8 from 9", "s", keys("C9-8="))
+    m.learn("take 6 from 77", "s", keys("C77-6="))
+    assert m.alike("take 1 from 24", "s") == keys("C24-1=")
+
+
+def test_a_first_run_without_the_c_counts_for_the_way_with_it(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add 1 and 2", "s", ['press "1"', 'press "+"', 'press "2"', 'press "="'])
+    m.learn("add 3 and 4", "s", ['press "C"', 'press "3"', 'press "+"', 'press "4"', 'press "="'])
+    assert m.alike("add 5 and 6", "s") == ['press "C"', 'press "5"', 'press "+"', 'press "6"', 'press "="']
+
+
+def test_a_dialog_or_a_spoken_answer_is_no_pattern(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("pay 12", "s", [*keys("12"), 'press "OK"'], asks={2: "h"})
+    m.learn("pay 30", "s", [*keys("30"), 'press "OK"'], asks={2: "h"})
+    m.learn("say 12", "s", keys("12"), spoken=True)
+    m.learn("say 30", "s", keys("30"), spoken=True)
+    assert m.alike("pay 99", "s") is None and m.alike("say 99", "s") is None
+
+
+@pytest.mark.parametrize(
+    "task, lines",
+    [
+        ("add 5 and 5", keys("5+5=")),  # which 5 is which?
+        ("add 8 and 5", keys("8+")),  # not all of it
+        ("add 8 and 5", keys("8+5+1=")),  # one of its own
+        ("wait for 5", [*keys("5"), "wait 300"]),
+        ("open it", keys("5")),
+    ],
+)
+def test_lines_that_do_not_follow_the_numbers_are_no_pattern(task, lines):
+    assert template(task, lines) is None
+
+
+def test_numbers_in_typed_text_are_filled_in():
+    form = template("set width 640 and height 48", ['type "640x48"', "press enter"])
+    assert filled(form, ["12", "7"]) == ['type "12x7"', "press enter"]
+
+
+def sum_run(tmp_path, reply, shown="55"):
+    """`add 33 and 22` after two learned sums; (result, lines that ran, step_done questions, model calls)."""
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add 12 and 7", "s", ['type "12+7"'])
+    m.learn("add 19 and 12", "s", ['type "19+12"'])
+    decider = FakeDecider({"risk": 0, "step_done": 0.95})
+    brain, provider, _, _ = make([reply, "press ctrl+z\n", 'done "ok"\n'], decider, dry_run=False, text_first=True)
+    brain.macros, brain.macro_scope = m, "s"
+    brain.elements, ran, seq = ElementStore(), [], iter(range(1, 99))
+
+    def show(text):
+        t = next(seq)
+        f = brain.ring.push(Frame(b"\xff\xd8" + f"{t}".encode(), 1280, 831, brain.clock.now(), display=DISPLAY))
+        rows = [label(text), *(label(f"row {i}", i) for i in range(2, 5))]
+        brain.elements.put(parse_table(dict(table=f"t{f.seq}", frame_seq=f.seq, frame=[1280, 831], elements=rows)))
+
+    async def execute(cmd, frame):
+        if cmd.verb != "done":
+            ran.append(cmd.as_written)
+            asyncio.get_running_loop().call_later(0.05, show, shown)
+        return ExecResult(cmd, posted_t=brain.clock.now())
+
+    brain.executor.execute = execute
+    show("0")
+    result = asyncio.run(brain.run("add 33 and 22"))
+    return result, ran, sum("step_done" in c["questions"] for c in decider.calls), len(provider.calls)
+
+
+def test_a_new_sum_is_typed_at_once_and_proven_by_what_the_model_expects(tmp_path):
+    result, ran, judged, calls = sum_run(tmp_path, 'type "33+22"\nexpect "55"\n')
+    assert result.status == "done" and "55" in result.summary and ran == ['type "33+22"']
+    assert (judged, calls) == (0, 1)
+    assert Macros(tmp_path / "macros.jsonl").get("add 33 and 22", "s") == ['type "33+22"']
+
+
+@pytest.mark.parametrize(
+    "reply, shown",
+    [
+        ('type "33-22"\nexpect "55"\n', "55"),  # the model would have done something else
+        ('type "33+22"\nexpect "55"\n', "54"),
+        ("", "55"),
+    ],
+)
+def test_without_that_proof_the_judge_looks(tmp_path, reply, shown):
+    _, ran, judged, _ = sum_run(tmp_path, reply, shown)
+    assert ran[0] == 'type "33+22"' and 'type "33-22"' not in ran and judged

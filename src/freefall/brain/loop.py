@@ -285,6 +285,8 @@ FIRST_TABLE_WAIT_S = 2.0
 WARM_WAIT_S = 2.0
 # How long a learned run waits for the app it opened before the model looks.
 MACRO_OPEN_WAIT_S = 3.0
+# For the planner's own reply to a turn played from tasks with other numbers.
+SECOND_OPINION_S = 3.0
 MACRO_DIALOG_WAIT_S = 1.0  # the same for a dialog to open or close
 PLAYED_BACK = "Played back the learned steps; the screen shows the same result as before"
 # A change this long after an action still counts as the app's answer to it.
@@ -294,6 +296,18 @@ CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
 
 # The reply ended without a word, often after thinking up to the token limit.
 NO_TEXT = "the planner returned no text"
+# The reply repeats an answer from the examples in front of the request.
+COPIED = "the planner copied an example"
+
+
+def _copied(line: str, task: str, table) -> bool:
+    """Is this first line of a reply one from TEXT_FIRST_EXAMPLES, about
+    something neither the task nor the app mentions?"""
+    quoted = re.findall(r'"([^"]+)"', line)
+    if not quoted or not any(answer.startswith(line) for _, answer in TEXT_FIRST_EXAMPLES):
+        return False
+    here = " ".join([task, *(element_name(el) or "" for el in (table.elements.values() if table else ()))]).lower()
+    return not any(words.lower() in here for words in quoted)
 
 
 def _texts(table) -> set[str]:
@@ -676,8 +690,8 @@ class Brain:
         # Where the agent-active marker goes (own_use.py reads it); None = none.
         self.data_dir = data_dir
         self._shadow_turn = None
-        self._shadow_tasks: set = set()
         self._macro: list[str] | None = None
+        self._alike = False  # _macro comes from tasks with other numbers (Macros.alike)
         self._base_table: list[str] | None = None  # text-first runs: the table the prompt starts with
         self._warmed_head = ""  # the prompt start last sent ahead (_warm)
         self._warming: asyncio.Future | None = None
@@ -2313,10 +2327,13 @@ class Brain:
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         replayed = bool(self._macro_parts)
+        second = None
         if replayed:
             # A learned run: its lines now, the model takes over after them.
             part = self._macro_parts.pop(0)
-            self._log("macro_replay", lines=len(part))
+            self._log("macro_replay", lines=len(part), alike=self._alike)
+            if self._alike and turn == 1:
+                second = asyncio.ensure_future(self._whole_reply(messages, images))
             stream = replay("\n".join(part) + "\n")
             if turn == 1:
                 # The dialog is still to come: ask now what was asked about it
@@ -2344,6 +2361,8 @@ class Brain:
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if self.cfg.text_first and not (replayed or n_cmds or rejected) and _copied(p.raw, self.task, table):
+                    raise ProviderError(COPIED)
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -2437,6 +2456,8 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if second is not None and table is not None and not self._stopping():
+                parser.expected = self._second_opinion(await second, parser, table, frame, ran_before)
             if table is not None:
                 self._shown_before |= _shown(table)
             if parser.expected and n_cmds and not rejected and table is not None:
@@ -2463,6 +2484,8 @@ class Brain:
         finally:
             if replan_task:
                 replan_task.cancel()
+            if second is not None and not second.done():
+                second.cancel()
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -2499,19 +2522,9 @@ class Brain:
         if self.next_step is not None and self._shadow_turn is not None:
             s_turn, s_user = self._shadow_turn
             self._shadow_turn = None
-            # Off the critical path: the guesser scores the turn in a worker thread.
-            job = asyncio.ensure_future(
-                asyncio.to_thread(
-                    self.next_step.observe,
-                    self.task or "",
-                    (self.macro_scope.split(":") + ["", ""])[1],
-                    s_turn,
-                    s_user,
-                    "".join(text_parts),
-                )
+            self.next_step.observe(
+                self.task or "", (self.macro_scope.split(":") + ["", ""])[1], s_turn, s_user, "".join(text_parts)
             )
-            self._shadow_tasks.add(job)
-            job.add_done_callback(self._shadow_tasks.discard)
         if self.training is not None and self._train_turn is not None:
             t_turn, t_system, t_user, t_images = self._train_turn
             self._train_turn = None
@@ -3204,6 +3217,27 @@ class Brain:
         same = parse_line(line, width=self.table.width, height=self.table.height, elements=self.table)
         return line if not isinstance(same, Rejected) and command_element(same) == el else None
 
+    async def _whole_reply(self, messages: list[Message], images: list) -> str:
+        """The planner's reply to a turn that is already being played; "" when
+        it fails or takes too long (the judge looks then)."""
+        try:
+            async with asyncio.timeout(SECOND_OPINION_S):
+                stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+                return "".join([chunk async for chunk in stream])
+        except Exception as exc:
+            self._log("second_opinion_error", error=type(exc).__name__)
+            return ""
+
+    def _second_opinion(self, reply: str, played: LineParser, table, frame: Frame, ran: int) -> str | None:
+        """The result the planner expects, if it would have done just what was
+        played. Else None: then nothing proves the playback right."""
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table)
+        planned = [p for p in parser.feed(reply) + parser.flush() if getattr(p, "verb", "") != "done"]
+        lines = [f"{p.as_written} (ok)" for p in planned if not isinstance(p, Rejected)]
+        same = len(lines) == len(planned) and lines == self.confirmed[ran:]
+        self._log("second_opinion", same=same, expected=parser.expected)
+        return parser.expected if same else None
+
     async def _macro_finished(self) -> bool:
         """The learned steps all ran and show the result the model judged done
         in earlier runs (Macros.finished): no need to ask it again."""
@@ -3452,7 +3486,8 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         marker = self._mark_agent_active()
-        with self.acting():
+        stalls = getattr(self.telemetry, "stalls", None)
+        with self.acting(), stalls(asyncio.get_running_loop()) if stalls else nullcontext():
             try:
                 return await self._run(task)
             except BaseException:
@@ -3521,6 +3556,12 @@ class Brain:
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
             else None
         )
+        # Played like a learned run, while the model plans the same turn: its
+        # lines and its `expect` tell whether that was right.
+        self._alike = False
+        if self._macro is None and self.macros is not None and self.cfg.text_first and not self.cfg.dry_run:
+            self._macro = None if self.cfg.guide else self.macros.alike(task, self.macro_scope)
+            self._alike = self._macro is not None
         self._macro_parts = macro_parts(self._macro, self.macros.answers(task, self.macro_scope)) if self._macro else []
         if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
@@ -3696,7 +3737,7 @@ class Brain:
             except Exception as exc:
                 # A small model that thought up to the token limit. With
                 # text_first asking again sends no screenshot a second time.
-                silent = self._model_failed and self.cfg.text_first and str(exc) == NO_TEXT
+                silent = self._model_failed and self.cfg.text_first and str(exc) in (NO_TEXT, COPIED)
                 unreadable = self._model_failed and (unreadable_reply(exc) or silent)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
@@ -3707,7 +3748,7 @@ class Brain:
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
                     self.feedback.append(
-                        "Your last reply had no command line in it. The task is the line that starts with Task. "
+                        "Your last reply had no command line for this app in it. The task is the line that starts with Task. "
                         "Write the command lines right away."
                         if silent
                         else "Your last reply could not be read by the model server. Answer in plain command "
@@ -3888,7 +3929,7 @@ class Brain:
             if playing and self._macro_parts:
                 # False: the model takes over from what is on screen.
                 plays_on = await self._macro_goes_on()
-            elif not playing and not unchanged and await self._expected_shown(self._expected):
+            elif (not playing or self._alike) and not unchanged and await self._expected_shown(self._expected):
                 result.status, result.summary, proven = (
                     "done",
                     f"the app shows {self._expected[0]!r}, as expected",

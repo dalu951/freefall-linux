@@ -111,6 +111,7 @@ def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tm
             monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
             done = await first.ask("search for Jev")
             assert len(planner.calls) == 1
+            first.session.telemetry.flush()
             assert any(e["type"] == "turn" for e in read_run(first.session.telemetry.path))
             assert done["state"] == "done" and done["routine"] == search().candidate("done").payload()
             assert first.data("session.created")[0]["routines"] is True
@@ -125,6 +126,7 @@ def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tm
             assert [c["element"]["table"] for c in second.commands] == ["table2", "table3"]
             assert all(c["mode"] == "dry-run" for c in second.commands)
             assert len(second.data("computer.safety.finished")) == len(second.data("clock.report")) == 2
+            second.session.telemetry.flush()
             events = read_run(second.session.telemetry.path)
             assert [e["type"] for e in events] == ["task_start", "run_done"]
             assert events[-1]["turns"] == 0 and events[-1]["commands"] == 2
@@ -147,6 +149,7 @@ def test_changed_label_hands_only_the_remaining_work_to_normal_planning(tmp_path
             prompt = planner.calls[0]["messages"][1].content
             assert "search for Jev" in prompt and "1 of 2 actions already completed" in prompt
             assert "Find" in prompt
+            client.session.telemetry.flush()
             assert "actions already completed" not in client.session.telemetry.path.read_text()
 
     asyncio.run(run())
@@ -368,6 +371,7 @@ def test_private_app_fixture_search_and_result_after_a_clean_approved_run(tmp_pa
             done = await client.ask()
             assert done["state"] == "done" and result == ["Results for Jev"]
             assert len(client.data("computer.safety.finished")) == 2
+            client.session.telemetry.flush()
             assert not any(e["type"] == "turn" for e in read_run(client.session.telemetry.path))
 
     asyncio.run(run())

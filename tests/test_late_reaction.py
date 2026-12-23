@@ -184,3 +184,16 @@ def test_a_silent_reply_is_asked_for_once_more_without_a_screenshot():
     assert result.status == "done" and ran == ["press ctrl+a"] and len(provider.calls) == 2
     result, provider, _, _ = run(["", ""], [], text_first=True)
     assert result.status == "error" and len(provider.calls) == 2
+
+
+def test_a_copied_example_is_not_run_and_asked_again():
+    result, provider, _, ran = run(['type #2 "Bonn"\npress "Next"\n', EXPECT], [(0.02, "19")], text_first=True)
+    assert result.status == "done" and ran == ["press ctrl+a"] and len(provider.calls) == 2
+
+
+def test_an_example_line_that_fits_the_task_is_no_copy():
+    from freefall.brain.loop import _copied
+
+    assert _copied('type #2 "Bonn"', "add 1 and 2", None) and _copied('press "Blue up"', "add 1 and 2", None)
+    assert not _copied('type #2 "Bonn"', "write Bonn into the second field", None)
+    assert not _copied('type #2 "Berlin"', "add 1 and 2", None) and not _copied("press", "add 1 and 2", None)

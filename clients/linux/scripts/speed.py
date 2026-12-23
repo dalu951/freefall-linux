@@ -88,7 +88,8 @@ class StandIn(BaseHTTPRequestHandler):
             if not acted:
                 out = "press " + " ".join(f'"{k}"' for k in keys) + (f'\nexpect "{a + b}"\n' if self.expects else "\n")
             else:
-                out = 'done "ok"\n' if f'"{a + b}"' in text else "wait 300\n"
+                over = f'expect "{a + b}"\n' if self.expects else 'done "ok"\n'
+                out = over if f'"{a + b}"' in text else "wait 300\n"
         chunk = json.dumps({"choices": [{"delta": {"content": out}}]})
         self.reply(f"data: {chunk}\n\ndata: [DONE]\n\n", "text/event-stream")
 

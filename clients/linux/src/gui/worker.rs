@@ -251,7 +251,7 @@ impl Worker {
                     return true;
                 }
                 let r = self.with_session(|s| {
-                    s.client.capture_once()?;
+                    s.client.capture_awaited()?;
                     s.last_frame = Instant::now();
                     s.client.send_text(&text)?;
                     s.working = true;
@@ -517,7 +517,7 @@ impl Worker {
             let Some(v) = s.voice.as_mut() else { return Ok(()) };
             if v.is_talking() {
                 // The brain plans from the screen as it is when you stop talking.
-                s.client.capture_once()?;
+                s.client.capture_awaited()?;
                 s.last_frame = Instant::now();
             }
             sent = v.ptt_up(&mut s.client)?;
@@ -587,7 +587,7 @@ impl Worker {
                     Ok(Some(VoiceEvent::PauseHeard)) => {
                         // Hands-free: the brain plans from the screen as it is
                         // when you pause, as at a key-up.
-                        s.client.capture_once()?;
+                        s.client.capture_awaited()?;
                         s.last_frame = Instant::now();
                         match v.end_utterance(&mut s.client) {
                             Ok(e) => {
@@ -603,7 +603,7 @@ impl Worker {
                     Err(e) => voice_error = Some(e),
                 }
             }
-            if s.working && s.last_frame.elapsed() >= FRAME_EVERY && !s.client.stopped() {
+            if s.working && s.last_frame.elapsed() >= s.client.frame_every() && !s.client.stopped() {
                 s.client.capture_once()?;
                 s.last_frame = Instant::now();
             }

@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -558,3 +560,30 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "p, moved, judged",
+    [
+        (0.6, False, 1),  # under early_done_threshold, enough for a done on the same screen
+        (0.6, True, 2),  # the screen changed since: judge what it shows now
+    ],
+)
+def test_a_done_on_the_screen_just_judged_is_not_judged_twice(p, moved, judged):
+    decider = FakeDecider({"risk": 0, "step_done": p})
+    brain, provider, _, _ = make(
+        ["click 10 10\n", 'done "ok"\n'], decider, dry_run=False, app_response_timeout_s=0.01, early_done_threshold=0.8
+    )
+    stream = provider.stream
+
+    async def streaming(*args, **kwargs):
+        if moved and len(provider.calls) == 1:
+            await asyncio.sleep(0.05)
+            brain.ring.push(Frame(b"\xff\xd8other", 1280, 831, brain.clock.now(), display=DISPLAY))
+        async for chunk in stream(*args, **kwargs):
+            yield chunk
+
+    provider.stream = streaming
+    result = asyncio.run(brain.run("test"))
+    assert (result.status, result.verified_p) == ("done", p)
+    assert sum(c["questions"] == ["step_done"] for c in decider.calls) == judged

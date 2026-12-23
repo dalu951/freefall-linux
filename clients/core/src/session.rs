@@ -29,6 +29,19 @@ const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
 /// commands and the user's input.
 const LISTEN_SLICE: Duration = Duration::from_millis(10);
 
+/// Private mode sends a window only once its app has repainted it, which the
+/// first look at the window asks for. An app does that within a frame or two,
+/// so a frame somebody waits for is tried again for this long.
+const REPAINT_WAIT: Duration = Duration::from_millis(400);
+const REPAINT_POLL: Duration = Duration::from_millis(15);
+/// How often a working session sends a frame nobody asked for.
+const FRAME_EVERY: Duration = Duration::from_secs(1);
+/// The same just after an `open`: an app fills its window bit by bit, and the
+/// brain waits for it.
+const FRAME_EVERY_OPENING: Duration = Duration::from_millis(200);
+/// How long after an `open` its app counts as starting.
+const OPENING: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.2".
@@ -176,6 +189,8 @@ pub struct Client<T: Transport> {
     /// from before that input. A `done` or a refused line after it must not
     /// lose the frame.
     unshown: Option<Option<u64>>,
+    /// When the last `open` ran.
+    opened: Option<Instant>,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
@@ -241,6 +256,7 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             stash: VecDeque::new(),
             unshown: None,
+            opened: None,
             refusals: Vec::new(),
         }
     }
@@ -373,6 +389,37 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// `capture_once` for a frame the brain waits for: a target window that
+    /// is not repainted yet (`REPAINT_WAIT`) is tried again shortly instead
+    /// of leaving the brain without a picture until the next regular frame.
+    pub fn capture_awaited(&mut self) -> Result<bool, String> {
+        let end = Instant::now() + REPAINT_WAIT;
+        let logged = self.log.len();
+        loop {
+            if self.capture_once()? {
+                self.log.truncate(logged); // only the refusals of the tries before
+                return Ok(true);
+            }
+            let private = self.cfg.scope.binding().is_some();
+            if !private || self.stopped || self.guard.tripped().is_some() || Instant::now() >= end {
+                return Ok(false);
+            }
+            std::thread::sleep(REPAINT_POLL);
+            if self.poll_user()? != Decision::Ignore {
+                return Ok(false);
+            }
+            self.log.truncate(logged); // the next try says it again
+        }
+    }
+
+    /// How long after the last frame a working session sends the next one.
+    pub fn frame_every(&self) -> Duration {
+        match self.opened {
+            Some(t) if t.elapsed() < OPENING => FRAME_EVERY_OPENING,
+            _ => FRAME_EVERY,
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -812,7 +859,7 @@ impl<T: Transport> Client<T> {
         }
         self.unshown = None;
         if !self.stopped {
-            self.capture_once()?;
+            self.capture_awaited()?;
         }
         Ok(Some(outcome))
     }
@@ -917,6 +964,7 @@ impl<T: Transport> Client<T> {
                 // for one cost the full bound every time.
                 let mut switched = before.is_some_and(|t| l.is_running_as(name, t.pid));
                 l.open(name, mode)?;
+                self.opened = Some(Instant::now());
                 if watch && !switched {
                     let end = Instant::now() + OPEN_ACTIVATE_WAIT;
                     while Instant::now() < end && !self.stopped {

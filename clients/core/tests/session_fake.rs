@@ -1242,11 +1242,30 @@ fn opening_the_app_already_in_front_does_not_wait_for_another() {
         ev::COMMANDS,
         json!({"cmds": [{"cmd_id": "c1", "line": "open \"Calculator\"", "mode": "drive"}]}),
     );
+    let usual = c.frame_every();
     let start = Instant::now();
     c.pump(T).unwrap();
+    // Frames come more often while the app fills its window.
+    assert!(c.frame_every() < usual);
     assert!(start.elapsed() < Duration::from_millis(1000), "{:?}", start.elapsed());
     let s = sent(&mut brain);
     assert_eq!(s[0].1["results"][0]["observed"]["activated"], true, "{s:?}");
+}
+
+#[test]
+fn a_frame_the_brain_waits_for_is_tried_until_the_window_is_repainted() {
+    let (mut c, _brain, h) = session(Mode::Background, true);
+    *h.unpainted.borrow_mut() = 3;
+    assert!(!c.capture_once().unwrap());
+    c.log.clear();
+    assert!(c.capture_awaited().unwrap());
+    assert!(c.log.is_empty(), "{:?}", c.log);
+    // A window that stays away (minimized) is given up on, with one line in the log.
+    *h.unpainted.borrow_mut() = u32::MAX;
+    let start = Instant::now();
+    assert!(!c.capture_awaited().unwrap());
+    assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
+    assert_eq!(c.log.len(), 1, "{:?}", c.log);
 }
 
 #[test]

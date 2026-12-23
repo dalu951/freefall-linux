@@ -325,7 +325,7 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
-    let sent = c.capture_once()?;
+    let sent = c.capture_awaited()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
@@ -441,7 +441,7 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if now.saturating_sub(last_frame) >= c.frame_every() {
             c.capture_once()?;
             last_frame = elapsed();
         }

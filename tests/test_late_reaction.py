@@ -30,9 +30,11 @@ def asked(decider) -> bool:
     return any("step_done" in call["questions"] for call in decider.calls)
 
 
-def run(script, after, table_late=0.0, sure=0.95):
+def run(script, after, table_late=0.0, sure=0.95, task="add it up", dialog=None, **cfg):
     """after: (seconds after the key, text shown). Returns (result, provider, decider, keys that ran)."""
     brain, provider, _, decider = make(script, Judge({"risk": 0}), dry_run=False, max_turns=2)
+    for k, v in cfg.items():
+        setattr(brain.cfg, k, v)
     provider.first_token_s, decider.sure = PLAN_S, sure
     decider.delay_s = 0.1
     store = brain.elements = ElementStore()
@@ -41,6 +43,8 @@ def run(script, after, table_late=0.0, sure=0.95):
     def show(text):
         f = brain.ring.push(Frame(b"\xff\xd8" + text.encode(), 1280, 831, brain.clock.now(), display=DISPLAY))
         els = [dict(n=1, role="AXStaticText", value=text, x=4, y=4, w=80, h=14)]
+        if dialog and ran:
+            els.append(dict(n=2, role="AXButton", title="OK", dialog=dialog, x=4, y=40, w=80, h=14))
         table = parse_table(dict(table=f"t{f.seq}", frame_seq=f.seq, frame=[1280, 831], elements=els))
         if table_late and ran:
             asyncio.get_running_loop().call_later(table_late, store.put, table)
@@ -57,7 +61,7 @@ def run(script, after, table_late=0.0, sure=0.95):
 
     brain.executor.execute = execute
     show("0")
-    return asyncio.run(brain.run("add it up")), provider, decider, ran
+    return asyncio.run(brain.run(task)), provider, decider, ran
 
 
 def test_a_late_result_ends_the_task_without_acting_on_the_old_screen():
@@ -140,3 +144,43 @@ def test_a_text_first_turn_starts_with_solved_examples_that_parse():
         parser = LineParser(width=100, height=100, elements=table)
         parsed = parser.feed(answer) + parser.flush()
         assert parsed and not parser.prose and not any(isinstance(p, Rejected) for p in parsed), parsed
+
+
+def test_a_claim_is_judged_by_the_whole_task():
+    # "The app shows 19" is true, also after the wrong sum.
+    _, _, decider, _ = run([SUM, 'expect "19"\n'], [(0.02, "19")], sure=0.3)
+    asked = [c["text"] for c in decider.calls if c["questions"] == ["step_done"]]
+    assert asked and all("everything the task asks for" in text for text in asked)
+
+
+def test_a_clear_no_is_not_overruled_by_a_claim():
+    result, _, _, _ = run([SUM, 'expect "19"\n'], [(0.02, "19")], sure=0.02)
+    assert result.status != "done"
+
+
+def test_a_missing_prediction_leaves_the_end_to_the_planner():
+    # The judge would say yes at once.
+    result, provider, _, ran = run([SUM + 'expect "20"\n', "press ctrl+b\n"], [(0.02, "19")])
+    assert ran == ["press ctrl+a", "press ctrl+b"] and len(provider.calls) == 2
+
+
+def test_an_open_dialog_leaves_the_end_to_the_planner():
+    _, provider, _, ran = run([SUM, "press ctrl+b\n"], [(0.02, "19")], dialog="Really?")
+    assert ran[:2] == ["press ctrl+a", "press ctrl+b"]
+    assert '(open dialog: "Really?")' in str(provider.calls[1]["messages"][-1])
+
+
+def test_a_prediction_about_other_numbers_proves_nothing():
+    # The model typed a sum of its own and predicted that one rightly.
+    plan = 'type "8+5"\nexpect "19"\n'
+    result, _, decider, _ = run([plan, DONE], [(0.02, "19")], task="add 33 and 22")
+    assert asked(decider)
+    result, _, decider, _ = run(['type "12+7"\nexpect "19"\n', DONE], [(0.02, "19")], task="add 12 and 7")
+    assert result.status == "done" and not asked(decider)
+
+
+def test_a_silent_reply_is_asked_for_once_more_without_a_screenshot():
+    result, provider, _, ran = run(["", EXPECT], [(0.02, "19")], text_first=True)
+    assert result.status == "done" and ran == ["press ctrl+a"] and len(provider.calls) == 2
+    result, provider, _, _ = run(["", ""], [], text_first=True)
+    assert result.status == "error" and len(provider.calls) == 2

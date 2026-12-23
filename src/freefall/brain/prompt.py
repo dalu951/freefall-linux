@@ -173,11 +173,12 @@ LINUX_BACKGROUND_HINT = (
 _EXAMPLE = "Example with another app, not the user's screen or task.\nElements:\n"
 TEXT_FIRST_EXAMPLES = (
     (
-        # An old result on the display: the model liked to explain that first,
-        # and then left out the expect line.
-        _EXAMPLE + '#1 text "42"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
-        "Task: add 8 and 5",
-        'press "C" "8" "+" "5" "="\nexpect "13"',
+        # An old value on the display: the model liked to explain that first,
+        # and then left out the expect line. No sum: with a calculator open it
+        # once typed the example's numbers instead of the user's.
+        _EXAMPLE + '#1 text "Blue 3"\n#2 button "Blue up"\n#3 text "Red 7"\n#4 button "Red up"\n'
+        "Task: give blue two more points",
+        'press "Blue up" "Blue up"\nexpect "Blue 5"',
     ),
     (
         _EXAMPLE + '#1 field "Name" = "Kim"\n#2 field "City"\n#3 checkbox "Newsletter" = "off"\n#4 button "Next"\n'

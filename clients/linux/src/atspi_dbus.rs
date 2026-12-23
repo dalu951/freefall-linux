@@ -363,6 +363,37 @@ impl DbusSource {
         T::try_from(v).map_err(e)
     }
 
+    /// Choose a tab through its tab list; None when `o` is no tab in one.
+    fn select_tab(&mut self, o: &ObjRef) -> Option<bool> {
+        let role: String = self.call(&o.bus, &o.path, ACCESSIBLE, "GetRoleName", &()).ok()?;
+        if role != "tab" && role != "page tab" {
+            return None;
+        }
+        let index: i32 = self.call(&o.bus, &o.path, ACCESSIBLE, "GetIndexInParent", &()).ok()?;
+        let (bus, path): (String, OwnedObjectPath) = self.prop_parent(o)?;
+        self.call(
+            &bus,
+            path.as_str(),
+            "org.a11y.atspi.Selection",
+            "SelectChild",
+            &(index,),
+        )
+        .ok()
+    }
+
+    fn prop_parent(&self, o: &ObjRef) -> Option<(String, OwnedObjectPath)> {
+        let v: OwnedValue = self
+            .call(
+                &o.bus,
+                &o.path,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                &(ACCESSIBLE, "Parent"),
+            )
+            .ok()?;
+        v.try_into().ok()
+    }
+
     /// Application names for `--private`, with each application's pid.
     pub fn app_names(&mut self) -> Vec<(u32, String)> {
         let mut out = Vec::new();
@@ -466,7 +497,12 @@ impl Source for DbusSource {
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {
         let actions: Vec<(String, String, String)> = self.call(&o.bus, &o.path, ACTION, "GetActions", &())?;
         if actions.is_empty() {
-            return Err("bad_command: the element has no action".into());
+            // GTK 4 gives check boxes, radio buttons and tabs no action. A
+            // tab can still be chosen in the list it belongs to.
+            return match self.select_tab(o) {
+                Some(true) => Ok(()),
+                _ => Err("no_press: the app offers no way to press this element".into()),
+            };
         }
         // GetActions lists the names in the desktop's language; GetName(i)
         // is the untranslated one that `preferred` holds (#1142).

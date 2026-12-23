@@ -685,6 +685,8 @@ class Brain:
         self.table = None  # the table shown to the model this turn
         # The turn's `expect` line (_keep_expected) and the frame it was planned on.
         self._expected: tuple[str, int] | None = None
+        # What a turn without any command says the app shows, when it does.
+        self._claimed: str | None = None
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -2349,7 +2351,7 @@ class Brain:
                 if p.verb == "done":
                     done_queued = True
 
-        self._expected, ran_before = None, len(self.confirmed)
+        self._expected, self._claimed, ran_before = None, None, len(self.confirmed)
         guard = StreamGuard()
         try:
             async for raw_chunk in stream:
@@ -2407,6 +2409,10 @@ class Brain:
             await disp_task
             if parser.expected and n_cmds and not rejected and table is not None:
                 self._keep_expected(parser.expected, table, ran_before, n_cmds)
+            elif parser.expected and not n_cmds and not rejected and self.confirmed and table is not None:
+                # Nothing left to do: the model looked and names the result.
+                if parser.expected in _shown(table):
+                    self._claimed = f"the app shows {parser.expected!r}"
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
@@ -3416,6 +3422,7 @@ class Brain:
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         overtaken = False  # this turn was already planned again after a late reaction
+        stands = False  # the last turn played a learned run and its result was there all along
         proven = False  # the screen showed the result the model predicted
         played = False  # the last turn played a learned run to its end
         plays_on = True  # the next part of a learned run may play
@@ -3499,22 +3506,31 @@ class Brain:
             again = early_done = False
             try:
                 if early is not None:
-                    again = await self._overtaken(late, early)
-                    if not again:
+                    if stands:
+                        await asyncio.wait({early, turn_task}, return_when=asyncio.FIRST_COMPLETED)
+                        proven = turn_task.done() and not turn_task.exception() and self._claimed is not None
+                    again = not proven and await self._overtaken(late, early)
+                    if not again and not proven:
                         early_p = await early
                         early_done = early_p is not None and early_p >= self.cfg.early_done_threshold
                         if not early_done:
                             self._hold.set()
                             self._hold = None
-                if not again and not early_done:
+                if not again and not early_done and not proven:
                     again = await self._overtaken(late, turn_task)
             except BaseException:
                 await _drop(late, early, turn_task)
                 raise
             await _drop(late)
-            if again or early_done:
+            if again or early_done or proven:
                 await _drop(early, turn_task)
                 self._hold = None
+            if proven:
+                # Every learned line ran, its result is on screen, and the
+                # model, asked anew, says so too and has nothing left to do.
+                result.status, result.summary = "done", f"{self._claimed}, as before"
+                self._log("expected", turn=turn, late=False)
+                break
             if early_done:
                 self._log("early_done", turn=turn, p=early_p)
                 result.status, result.verified_p = "done", early_p
@@ -3612,6 +3628,8 @@ class Brain:
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
+            if self._claimed is not None and self._done_summary is None:
+                self._done_summary = self._claimed  # as if it had written done: checked below
             if self._done_summary is not None and self._draw_only_done():
                 # The model only drew (box, circle) and said done: the task
                 # asks for an action, which a drawing never does (public #95).

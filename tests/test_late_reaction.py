@@ -19,8 +19,10 @@ DONE = 'done "ok"\n'
 class Judge(FakeDecider):
     """Done only when the text it is given shows the result."""
 
+    sure = 0.95
+
     async def decide(self, questions, *, text="", images=(), state=None):
-        self.answers["step_done"] = 0.95 if '"19"' in text else 0.05
+        self.answers["step_done"] = self.sure if '"19"' in text else 0.05
         return await super().decide(questions, text=text, images=images, state=state)
 
 
@@ -28,10 +30,10 @@ def asked(decider) -> bool:
     return any("step_done" in call["questions"] for call in decider.calls)
 
 
-def run(script, after, table_late=0.0):
+def run(script, after, table_late=0.0, sure=0.95):
     """after: (seconds after the key, text shown). Returns (result, provider, decider, keys that ran)."""
     brain, provider, _, decider = make(script, Judge({"risk": 0}), dry_run=False, max_turns=2)
-    provider.first_token_s = PLAN_S
+    provider.first_token_s, decider.sure = PLAN_S, sure
     decider.delay_s = 0.1
     store = brain.elements = ElementStore()
     ran = []
@@ -110,6 +112,18 @@ def test_the_predicted_result_may_come_late():
 def test_other_predictions_leave_it_to_the_judge(plan):
     _, _, decider, _ = run([plan, DONE], [(0.02, "19")])
     assert asked(decider)
+
+
+def test_naming_the_result_with_nothing_left_to_do_counts_as_done():
+    # The judge, unsure at first, is asked again about the claim.
+    result, provider, decider, ran = run([SUM, 'expect "19"\n'], [(0.02, "19")], sure=0.6)
+    assert result.status == "done" and "19" in result.summary and ran == ["press ctrl+a"]
+    assert len(provider.calls) == 2 and asked(decider)
+
+
+def test_a_claim_the_screen_does_not_show_is_none():
+    result, _, _, _ = run([SUM, 'expect "20"\n'], [(0.02, "19")], sure=0.6)
+    assert result.status != "done"
 
 
 def test_a_text_first_turn_starts_with_solved_examples_that_parse():

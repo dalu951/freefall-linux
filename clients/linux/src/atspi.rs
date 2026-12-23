@@ -16,20 +16,24 @@ use std::collections::HashMap;
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 
 /// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
-/// value is true for protected text, which is never listed.
+/// value is true for protected text, which is never listed. GTK 4 has names of
+/// its own ("checkbox", "text box", "grid cell"): without them its checkboxes,
+/// radio buttons, tabs and search fields were not listed at all.
 pub fn role(name: &str) -> (&'static str, bool) {
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "text box" | "entry" | "editbar" => ("field", false), // GTK 4 says "text box"
+        "text" | "text box" | "search box" | "entry" | "editbar" => ("field", false),
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
-        "page tab" => ("tab", false),
-        "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
-        "table cell" => ("cell", false),
-        "list item" | "table row" | "tree item" => ("row", false),
-        "check box" => ("checkbox", false),
-        "radio button" => ("radio", false),
+        "page tab" | "tab" => ("tab", false),
+        "menu item" | "check menu item" | "radio menu item" | "menu item checkbox" | "menu item radio" => {
+            ("menuitem", false)
+        }
+        "table cell" | "grid cell" => ("cell", false),
+        "list item" | "table row" | "tree item" | "row" | "option" => ("row", false),
+        "check box" | "checkbox" | "switch" => ("checkbox", false),
+        "radio button" | "radio" => ("radio", false),
         "combo box" => ("combobox", false),
         "slider" | "spin button" => ("slider", false),
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
@@ -65,16 +69,51 @@ pub fn is_dialog(role: u32, role_name: &str) -> bool {
 }
 
 fn is_dialog_name(role_name: &str) -> bool {
-    matches!(role_name, "dialog" | "alert" | "file chooser")
+    matches!(role_name, "dialog" | "alert" | "alert dialog" | "file chooser")
 }
 
 /// AtspiStateType bits used here.
 pub mod state {
     pub const ACTIVE: u32 = 1;
+    pub const CHECKED: u32 = 4;
     pub const ENABLED: u32 = 8;
+    pub const PRESSED: u32 = 20;
+    pub const SELECTED: u32 = 23;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
     pub const VISIBLE: u32 = 30;
+    pub const INDETERMINATE: u32 = 32;
+}
+
+/// "on", "off" or "mixed" for what can be switched. Without it nobody knows
+/// what a press would do: "turn on notifications" could turn them off.
+/// "selected" for the tab in front.
+pub fn switched(role_name: &str, states: &[u32]) -> Option<&'static str> {
+    if matches!(role_name, "tab" | "page tab") {
+        return has_state(states, state::SELECTED).then_some("selected");
+    }
+    if !matches!(
+        role_name,
+        "check box"
+            | "checkbox"
+            | "switch"
+            | "radio button"
+            | "radio"
+            | "toggle button"
+            | "check menu item"
+            | "radio menu item"
+            | "menu item checkbox"
+            | "menu item radio"
+    ) {
+        return None;
+    }
+    Some(if has_state(states, state::INDETERMINATE) {
+        "mixed"
+    } else if has_state(states, state::CHECKED) || has_state(states, state::PRESSED) {
+        "on"
+    } else {
+        "off"
+    })
 }
 
 /// Whether `bit` is set in an AT-SPI state set (`au`, 32 states per word).
@@ -89,7 +128,8 @@ pub struct Accessible {
     pub role_name: String,
     pub name: String,
     pub description: String,
-    /// Text interface contents; never read for protected text.
+    /// Text interface contents, or on/off (`switched`); never read for
+    /// protected text.
     pub text: Option<String>,
     /// STATE_ENABLED / STATE_SENSITIVE.
     pub enabled: bool,
@@ -420,7 +460,7 @@ impl Walk<'_> {
                 .doc_url(obj)
                 .map(|u| u.chars().take(MAX_TEXT as usize).collect())
         } else {
-            None
+            switched(&role_name, &info.states).map(str::to_string)
         };
         let enabled = has_state(&info.states, state::ENABLED) || has_state(&info.states, state::SENSITIVE);
         let mut a = Accessible {
@@ -538,6 +578,31 @@ pub mod tests {
             press_action_index(2, &localized, |_: i32| None, &PRESS_ACTIONS),
             Some(1)
         );
+    }
+
+    #[test]
+    fn a_switch_says_whether_it_is_on() {
+        let set = |bits: &[u32]| {
+            let mut words = vec![0u32; 2];
+            bits.iter().for_each(|b| words[(b / 32) as usize] |= 1 << (b % 32));
+            words
+        };
+        assert_eq!(switched("check box", &set(&[state::CHECKED])), Some("on"));
+        assert_eq!(switched("switch", &set(&[state::SHOWING])), Some("off"));
+        assert_eq!(switched("toggle button", &set(&[state::PRESSED])), Some("on"));
+        assert_eq!(switched("check box", &set(&[state::INDETERMINATE])), Some("mixed"));
+        assert_eq!(switched("push button", &set(&[state::PRESSED])), None);
+        assert_eq!(switched("tab", &set(&[state::SELECTED])), Some("selected"));
+        assert_eq!(switched("tab", &set(&[state::SHOWING])), None);
+        for (gtk4, ours) in [
+            ("checkbox", "checkbox"),
+            ("radio", "radio"),
+            ("tab", "tab"),
+            ("search box", "field"),
+        ] {
+            assert_eq!(role(gtk4), (ours, false));
+        }
+        assert_eq!(role("switch"), ("checkbox", false));
     }
 
     #[test]

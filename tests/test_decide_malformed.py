@@ -104,3 +104,35 @@ def test_only_a_yes_no_question_alone_gets_the_short_form():
         asyncio.run(StructuredDecider(Provider("0")).decide([risk]))
     system, _ = seen.pop()
     assert "Return only JSON" in system
+
+
+def test_garbage_is_given_up_at_once_and_asked_again_with_another_start():
+    seen, read = [], []
+
+    class Provider(Reply):
+        async def stream(self, messages, *, images=(), max_tokens=0):
+            seen.append(messages[0].content)
+            if len(seen) > 1:
+                yield "0.97"
+                return
+            for i in range(1000):
+                read.append(i)
+                yield ': button "7"; '
+
+    (answer,) = asyncio.run(StructuredDecider(Provider("")).decide([Q]))
+    assert answer.probability == 0.97 and len(read) == 1
+    assert len(seen) == 2 and seen[0][:8] != seen[1][:8] and seen[1].endswith(seen[0])
+
+
+def test_a_number_that_never_ends_is_given_up():
+    read = []
+
+    class Provider(Reply):
+        async def stream(self, messages, *, images=(), max_tokens=0):
+            for i in range(1000):
+                read.append(i)
+                yield "0.97 "
+
+    with pytest.raises(ValueError):
+        asyncio.run(StructuredDecider(Provider("")).decide([Q]))
+    assert len(read) < 40

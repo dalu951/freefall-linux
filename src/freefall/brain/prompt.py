@@ -158,7 +158,7 @@ BACKGROUND_HINT = (
 LINUX_BACKGROUND_HINT = (
     "Mode: background. The app runs behind the user's windows and you act only through its listed elements: "
     'press "Name" (the one button with exactly that name, e.g. press "7" or press "="), press #N (a listed '
-    'element), type #N "text" (fields), focus #N. Clicks at X Y, plain type and press keys do nothing here. '
+    'element), type #N "text" (fields), focus #N. A checkbox shows = "on" or "off": press it only to change that. Clicks at X Y, plain type and press keys do nothing here. '
     "To press several named buttons in a row, list them in one press line. To enter a calculation, press the "
     'keypad buttons in the order the characters are written: 12+7 is press "1" "2" "+" "7" "=". When the '
     'display field already holds something, press "C" first: press "C" "1" "2" "+" "7" "=". Press = once: a second = repeats '
@@ -173,12 +173,12 @@ LINUX_BACKGROUND_HINT = (
 _EXAMPLE = "Example with another app, not the user's screen or task.\nElements:\n"
 TEXT_FIRST_EXAMPLES = (
     (
-        _EXAMPLE + '#1 label "0"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
+        _EXAMPLE + '#1 text "0"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
         "Task: add 8 and 5",
         'press "C" "8" "+" "5" "="\nexpect "13"',
     ),
     (
-        _EXAMPLE + '#1 textfield "Name" = "Kim"\n#2 textfield "City"\n#3 checkbox "Newsletter"\n#4 button "Next"\n'
+        _EXAMPLE + '#1 field "Name" = "Kim"\n#2 field "City"\n#3 checkbox "Newsletter" = "off"\n#4 button "Next"\n'
         "Task: set the city to Bonn and go to the next page",
         'type #2 "Bonn"\npress "Next"',
     ),

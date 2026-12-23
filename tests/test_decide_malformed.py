@@ -102,4 +102,5 @@ def test_only_a_yes_no_question_alone_gets_the_short_form():
     # A risk question keeps the JSON form: a bare number is no answer to it.
     with pytest.raises(ValueError):
         asyncio.run(StructuredDecider(Provider("0")).decide([risk]))
-    assert "Return only JSON" in seen.pop()[0]
+    system, _ = seen.pop()
+    assert "Return only JSON" in system

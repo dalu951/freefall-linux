@@ -104,8 +104,8 @@ class Run:
         self.dir = Path(tempfile.mkdtemp(prefix="freefall-speed-"))
 
     def start(self, name: str, cmd: list[str], env: dict, **kw) -> subprocess.Popen:
-        log = open(self.dir / f"{name}.log", "wb")
-        p = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
+        with open(self.dir / f"{name}.log", "wb") as log:
+            p = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
         self.procs.append(p)
         return p
 

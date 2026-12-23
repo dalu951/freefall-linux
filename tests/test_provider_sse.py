@@ -81,3 +81,14 @@ def test_the_servers_own_times_are_kept(monkeypatch):
 
     assert asyncio.run(run(f"data: {json.dumps(chunk)}\n\n")) == {"cache_n": 7, "prompt_n": 2, "prompt_ms": 1.5}
     assert asyncio.run(run('data: {"timings": 3}\n\n')) is None
+    # A gateway that puts them inside usage, in seconds.
+    usage = {
+        "prompt_tokens_details": {"cached_tokens": 192},
+        "timings": {"decode_s": 1.5908, "prefill_s": 0.031, "queue_s": 0.0001, "ttft_s": 0.03},
+    }
+    assert asyncio.run(run(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n")) == {
+        "prompt_ms": 31.0,
+        "predicted_ms": 1590.8,
+        "queue_ms": 0.1,
+        "cache_n": 192,
+    }

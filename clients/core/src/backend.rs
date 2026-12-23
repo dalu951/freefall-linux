@@ -42,6 +42,13 @@ pub trait Capture {
     fn wait_frame(&self, _after: u64, _timeout: std::time::Duration) -> Option<u64> {
         None
     }
+    /// A number that grows whenever the shared picture was drawn on, looked
+    /// up now and without waiting. Unlike `frame_serial` it may miss when
+    /// drawing began, so it only tells whether another look is worth it.
+    /// None: this backend cannot tell.
+    fn redraws(&self) -> Option<u64> {
+        self.frame_serial()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

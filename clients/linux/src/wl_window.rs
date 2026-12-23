@@ -470,6 +470,12 @@ impl Capture for WindowCapture {
         }
     }
 
+    fn redraws(&self) -> Option<u64> {
+        // Counted by looking; a failed look counts nothing.
+        let _ = self.grab_rgb();
+        self.frame_serial()
+    }
+
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let (w, h, rgb) = self.grab_rgb()?;
         let canvas = Canvas {

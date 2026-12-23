@@ -24,6 +24,8 @@ pub struct FakeCapture {
     pub grabs: Rc<RefCell<u32>>,
     /// So many listings show no window on screen (not repainted yet).
     pub unpainted: Rc<RefCell<u32>>,
+    /// What `redraws` answers.
+    pub redraws: Rc<RefCell<Option<u64>>>,
 }
 
 impl FakeCapture {
@@ -40,6 +42,7 @@ impl FakeCapture {
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
             unpainted: Rc::new(RefCell::new(0)),
+            redraws: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -70,6 +73,9 @@ impl Capture for FakeCapture {
             windows.iter_mut().for_each(|w| w.on_screen = false);
         }
         windows
+    }
+    fn redraws(&self) -> Option<u64> {
+        *self.redraws.borrow()
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
@@ -208,6 +214,7 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub unpainted: Rc<RefCell<u32>>,
+    pub redraws: Rc<RefCell<Option<u64>>>,
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
@@ -241,6 +248,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         unpainted: capture.unpainted.clone(),
+        redraws: capture.redraws.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

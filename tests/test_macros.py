@@ -56,6 +56,9 @@ def test_a_run_that_worked_is_learned(tmp_path):
 
 
 # ---------------------------------------------------- finishing without the model
+TABLE = dict(table="t", frame_seq=1, frame=[1280, 831])
+
+
 def label(value, n=1):
     return dict(n=n, role="AXStaticText", value=value, x=4, y=4 + 20 * n, w=80, h=14)
 
@@ -145,6 +148,16 @@ def test_a_spoken_answer_is_never_skipped(tmp_path):
         # Nor by step_done, which only judges the screen.
         assert calls == 1 and result.summary == "ok"
     assert not m.results
+
+
+def test_the_same_result_already_on_screen_is_judged_without_waiting(tmp_path):
+    m = twice(tmp_path)
+    shown = frozenset(screen_state(parse_table(TABLE | {"elements": [label("19")]})))
+    assert m.stands("add it up", "s", shown, shown)
+    assert not m.finished("add it up", "s", shown, shown)  # it proves nothing by itself
+    assert not m.stands("add it up", "s", shown, shown | {"more"})
+    assert not m.stands("add it up", "s", frozenset({"x"}), frozenset({"x"}))
+    assert not m.stands("another task", "s", shown, shown) and not m.stands("add it up", "s", None, None)
 
 
 def test_an_unreadable_or_cut_table_says_nothing():

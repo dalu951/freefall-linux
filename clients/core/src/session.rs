@@ -873,13 +873,14 @@ impl<T: Transport> Client<T> {
         let outcome = match serial_before {
             Some(start) => settle::settle(
                 start,
-                Timing {
-                    quiet: if self.cfg.mode == Mode::Drive {
-                        settle::QUIET
-                    } else {
-                        settle::QUIET_ELEMENTS
-                    },
-                    ..Timing::default()
+                if self.cfg.mode == Mode::Drive {
+                    Timing::default()
+                } else {
+                    Timing {
+                        quiet: settle::QUIET_ELEMENTS,
+                        cap: settle::SETTLE_CAP_ELEMENTS,
+                        ..Timing::default()
+                    }
                 },
                 |a, t| self.listen(&mut ended, Some(a), t),
                 Instant::now,

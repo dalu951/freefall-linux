@@ -77,6 +77,7 @@ pub mod state {
     pub const ACTIVE: u32 = 1;
     pub const CHECKED: u32 = 4;
     pub const ENABLED: u32 = 8;
+    pub const MODAL: u32 = 16;
     pub const PRESSED: u32 = 20;
     pub const SELECTED: u32 = 23;
     pub const SENSITIVE: u32 = 24;
@@ -337,19 +338,106 @@ pub fn target_apps(
     Ok(out)
 }
 
-/// Titles of the target's top-level windows (children of its app roots).
-pub fn window_titles(src: &mut dyn Source, target: TargetBinding, probe: &dyn ProcessProbe) -> Vec<String> {
-    let mut out = Vec::new();
+/// A top-level window of the target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnWindow {
+    pub obj: ObjRef,
+    pub title: String,
+    /// The app's own name.
+    pub app: String,
+    pub active: bool,
+    /// A dialog, or one that blocks the app's other windows.
+    pub dialog: bool,
+}
+
+/// The target's top-level windows (children of its app roots) that can be
+/// worked in. Popup menus are none: they have no title and are no dialogs.
+pub fn own_windows(src: &mut dyn Source, target: TargetBinding, probe: &dyn ProcessProbe) -> Vec<OwnWindow> {
+    let mut all = Vec::new();
     for app in target_apps(src, target, probe).unwrap_or_default() {
-        for w in src.children(&app).unwrap_or_default() {
-            if let Ok(i) = src.info(&w)
-                && !i.name.trim().is_empty()
-            {
-                out.push(i.name);
+        let kids = src.children(&app).unwrap_or_default();
+        let name = src.app_name(&app).unwrap_or_default();
+        for (obj, info) in kids.iter().zip(src.infos(&kids)) {
+            let Ok(i) = info else { continue };
+            let dialog = is_dialog(i.role, &i.role_name) || has_state(&i.states, state::MODAL);
+            if dialog || !i.name.trim().is_empty() {
+                let window = OwnWindow {
+                    obj: obj.clone(),
+                    title: i.name,
+                    app: name.clone(),
+                    active: has_state(&i.states, state::ACTIVE),
+                    dialog,
+                };
+                all.push((window, has_state(&i.states, state::SHOWING)));
             }
         }
     }
-    out
+    let any = all.iter().any(|(_, showing)| *showing);
+    all.into_iter().filter(|(_, s)| *s || !any).map(|(w, _)| w).collect()
+}
+
+/// A window that opens this soon after an action was opened by it.
+const OPENED_BY_US: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Which of the target's windows is worked in, when a frame shows one window
+/// only (Wayland). Shared by the capture, which chooses, and the elements,
+/// which leave the app's other windows out: their positions are relative to
+/// their own window and mean nothing on this one's picture.
+#[derive(Debug, Default)]
+pub struct Front {
+    /// Worked in so far, the current one last.
+    stack: Vec<ObjRef>,
+    known: Vec<ObjRef>,
+    pub others: Vec<ObjRef>,
+    /// The last press or typing.
+    pub acted: Option<std::time::Instant>,
+}
+
+pub type SharedFront = std::rc::Rc<std::cell::RefCell<Front>>;
+
+impl Front {
+    /// The window to work in. It stays the same while the user turns to
+    /// another window of the app. A dialog that opens takes over, and so does
+    /// any window our own action opened; when it closes, the one before is
+    /// back.
+    pub fn choose(&mut self, windows: &[OwnWindow]) -> Option<OwnWindow> {
+        let ours = self.acted.is_some_and(|t| t.elapsed() < OPENED_BY_US);
+        let opened = windows
+            .iter()
+            .rev()
+            .find(|w| !self.stack.is_empty() && !self.known.contains(&w.obj) && (w.dialog || ours));
+        self.stack.retain(|o| windows.iter().any(|w| w.obj == *o));
+        let front = opened
+            .or_else(|| self.stack.last().and_then(|o| windows.iter().find(|w| w.obj == *o)))
+            .or_else(|| windows.iter().find(|w| w.active))
+            .or_else(|| windows.iter().find(|w| w.dialog))
+            .or_else(|| windows.first())
+            .cloned();
+        self.known = windows.iter().map(|w| w.obj.clone()).collect();
+        if let Some(w) = &front {
+            self.show(windows, w);
+        }
+        front
+    }
+
+    /// `missing` is not on screen yet: try it again at the next look, and work
+    /// in `front` until then.
+    pub fn instead(&mut self, windows: &[OwnWindow], missing: &ObjRef, front: &OwnWindow) {
+        self.stack.retain(|o| o != missing);
+        self.show(windows, front);
+        self.known.retain(|o| o != missing);
+    }
+
+    /// Work in `front`.
+    fn show(&mut self, windows: &[OwnWindow], front: &OwnWindow) {
+        self.stack.retain(|o| *o != front.obj);
+        self.stack.push(front.obj.clone());
+        self.others = windows
+            .iter()
+            .filter(|w| w.obj != front.obj)
+            .map(|w| w.obj.clone())
+            .collect();
+    }
 }
 
 /// The app with the active top-level window (state ACTIVE on a child of
@@ -382,6 +470,8 @@ struct Walk<'a> {
     frame: [u32; 2],
     nodes: usize,
     listed: Vec<Listed>,
+    /// Windows of the target that are not walked.
+    leave_out: &'a [ObjRef],
 }
 
 impl Walk<'_> {
@@ -420,6 +510,7 @@ impl Walk<'_> {
                 .zip(self.src.infos(part))
                 .filter_map(|(o, i)| i.ok().map(|i| (o, i)))
                 .filter(|(_, i)| depth == 0 || has_state(&i.states, state::SHOWING))
+                .filter(|(o, _)| depth != 1 || !self.leave_out.contains(o))
                 .collect();
             // Nothing under password text is asked for.
             let open: Vec<ObjRef> = shown
@@ -500,6 +591,7 @@ pub fn read_tree(
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
+    leave_out: &[ObjRef],
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
@@ -512,6 +604,7 @@ pub fn read_tree(
         frame,
         nodes: 0,
         listed: Vec::new(),
+        leave_out,
     };
     let mut roots = Vec::new();
     for app in &apps {
@@ -578,6 +671,77 @@ pub mod tests {
             press_action_index(2, &localized, |_: i32| None, &PRESS_ACTIONS),
             Some(1)
         );
+    }
+
+    fn window(path: &str, active: bool, dialog: bool) -> OwnWindow {
+        OwnWindow {
+            obj: obj(":1.5", path),
+            title: path.into(),
+            app: "app".into(),
+            active,
+            dialog,
+        }
+    }
+
+    #[test]
+    fn a_dialog_takes_over_and_gives_back() {
+        let (main, ask) = (window("/main", true, false), window("/ask", false, true));
+        let mut f = Front::default();
+        assert_eq!(f.choose(std::slice::from_ref(&main)).unwrap(), main);
+        assert_eq!(f.choose(&[main.clone(), ask.clone()]).unwrap(), ask);
+        assert_eq!(f.others, std::slice::from_ref(&main.obj));
+        assert_eq!(f.choose(&[main.clone(), ask.clone()]).unwrap(), ask);
+        assert_eq!(f.choose(std::slice::from_ref(&main)).unwrap(), main);
+        assert!(f.others.is_empty());
+        assert_eq!(f.choose(&[]), None);
+    }
+
+    #[test]
+    fn the_users_other_window_is_left_alone() {
+        let (ours, theirs) = (window("/a", true, false), window("/b", false, false));
+        let mut f = Front::default();
+        f.choose(std::slice::from_ref(&ours));
+        // The user opens a second window and turns to it: we stay.
+        let now = [window("/a", false, false), window("/b", true, false)];
+        assert_eq!(f.choose(&now).unwrap().obj, ours.obj);
+        // One that our own press opened is worked in.
+        let mut f = Front::default();
+        f.choose(std::slice::from_ref(&ours));
+        f.acted = Some(std::time::Instant::now());
+        assert_eq!(f.choose(&now).unwrap().obj, theirs.obj);
+    }
+
+    #[test]
+    fn a_dialog_the_compositor_does_not_show_yet_is_tried_again() {
+        let (main, ask) = (window("/main", true, false), window("/ask", false, true));
+        let both = [main.clone(), ask.clone()];
+        let mut f = Front::default();
+        f.choose(std::slice::from_ref(&main));
+        assert_eq!(f.choose(&both).unwrap(), ask);
+        f.instead(&both, &ask.obj, &main);
+        assert_eq!(f.others, std::slice::from_ref(&ask.obj));
+        assert_eq!(f.choose(&both).unwrap(), ask);
+    }
+
+    #[test]
+    fn the_other_windows_elements_are_left_out() {
+        let mut bus = FakeBus::fixture();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let mut names = |leave_out: &[ObjRef]| {
+            let (_, listed) = read_tree(
+                &mut bus,
+                target,
+                &probe,
+                [100.0, 100.0, 400.0, 300.0],
+                [400, 300],
+                leave_out,
+            )
+            .unwrap();
+            listed.iter().any(|l| l.title.as_deref() == Some("Go"))
+        };
+        assert!(names(&[]));
+        assert!(!names(&[obj(":1.5", "/w")]));
     }
 
     #[test]
@@ -949,7 +1113,8 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed) =
+            read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600], &[]).unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -1001,7 +1166,7 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10], &[]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 
@@ -1043,7 +1208,7 @@ pub mod tests {
             .push(obj(":1.5", "/dlg"));
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300], &[]).unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);
         let dialog = |t: &str| {
             table
@@ -1125,7 +1290,7 @@ pub mod tests {
         }
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [0.0, 0.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _) = read_tree(&mut bus, target, &probe, [0.0, 0.0, 400.0, 300.0], [400, 300], &[]).unwrap();
         let kids = &roots[0].children;
         assert_eq!(kids[0].role, "document");
         assert_eq!(kids[0].value.as_deref(), Some("https://www.example.com/buy"));

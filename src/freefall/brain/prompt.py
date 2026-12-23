@@ -173,7 +173,9 @@ LINUX_BACKGROUND_HINT = (
 _EXAMPLE = "Example with another app, not the user's screen or task.\nElements:\n"
 TEXT_FIRST_EXAMPLES = (
     (
-        _EXAMPLE + '#1 text "0"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
+        # An old result on the display: the model liked to explain that first,
+        # and then left out the expect line.
+        _EXAMPLE + '#1 text "42"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
         "Task: add 8 and 5",
         'press "C" "8" "+" "5" "="\nexpect "13"',
     ),
@@ -183,7 +185,10 @@ TEXT_FIRST_EXAMPLES = (
         'type #2 "Bonn"\npress "Next"',
     ),
 )
-COMMANDS_ONLY = "Reply with the command lines only, no sentence before them."
+COMMANDS_ONLY = (
+    "Reply with the command lines only, no sentence before them. "
+    "If you know the text the app will show at the end, the last line is its expect line."
+)
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 

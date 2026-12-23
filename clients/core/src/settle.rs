@@ -20,6 +20,9 @@ pub const QUIET: Duration = Duration::from_millis(120);
 /// which an animation does not change, and what comes later is looked for and
 /// sent as well (`session::LATE_LOOK`).
 pub const QUIET_ELEMENTS: Duration = Duration::from_millis(50);
+/// And the longest it waits for that quiet there: a GTK 4 button fades for
+/// 200 ms after the press has long done its work.
+pub const SETTLE_CAP_ELEMENTS: Duration = Duration::from_millis(100);
 /// The longest the settle phase runs after the first change (animations).
 pub const SETTLE_CAP: Duration = Duration::from_millis(800);
 /// Backends without frame notifications capture this long after an action.

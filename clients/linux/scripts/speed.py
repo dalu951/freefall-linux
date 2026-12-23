@@ -52,6 +52,21 @@ def sums(n: int) -> list[tuple[str, str]]:
     return [(f"add {a} and {b}", str(a + b)) for a, b in ((12 + 7 * i, 7 + 5 * i) for i in range(n))]
 
 
+# What leads from a program back to the desktop session it was started in.
+SESSION = {
+    "DESKTOP_SESSION",
+    "DESKTOP_STARTUP_ID",
+    "NOTIFY_SOCKET",
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "XDG_ACTIVATION_TOKEN",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SEAT",
+    "XDG_SESSION_ID",
+    "XDG_VTNR",
+}
+
+
 class StandIn(BaseHTTPRequestHandler):
     """Plans the sum, and judges it done once the keypad shows the result,
     after a fixed time per request."""
@@ -90,7 +105,9 @@ class StandIn(BaseHTTPRequestHandler):
             time.sleep(self.plan_s)
             keys = ["C", *str(a), "+", *str(b), "="]
             acted = 'press "' in text.rsplit("Confirmed commands:", 1)[-1][:60]
-            if not acted:
+            if re.search(r'button "OK"', text):
+                out = f'press "OK"\nexpect "{a + b}"\n'
+            elif not acted:
                 out = "press " + " ".join(f'"{k}"' for k in keys) + (f'\nexpect "{a + b}"\n' if self.expects else "\n")
             else:
                 over = f'expect "{a + b}"\n' if self.expects else 'done "ok"\n'
@@ -144,6 +161,11 @@ class Run:
         home.mkdir()
         own = dict(env, HOME=str(home), XDG_CONFIG_HOME=str(home / "c"), XDG_STATE_HOME=str(home / "s"))
         own.update(COSMIC_BACKEND="winit", DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={home}/none")
+        # It tells the user's service manager about its display; here it must not.
+        no_systemctl = home / "systemctl"
+        no_systemctl.write_text("#!/bin/sh\nexit 1\n")
+        no_systemctl.chmod(0o755)
+        own["PATH"] = f"{home}:{env.get('PATH', os.defpath)}"
         p = self.start("compositor", [self.args.compositor], own)
         run_dir = Path(env["XDG_RUNTIME_DIR"])
         for _ in range(200):
@@ -163,7 +185,9 @@ class Run:
         env = dict(os.environ, DISPLAY=self.display(), GDK_BACKEND="x11", GTK_A11Y="atspi", NO_AT_BRIDGE="0")
         # Nothing leads back to the user's own desktop: on Wayland the client
         # would ask its portal to share the screen.
-        env.pop("WAYLAND_DISPLAY", None)
+        for name in list(env):
+            if name in SESSION or name.startswith("COSMIC_"):
+                del env[name]
         run_dir = self.dir / "run"
         run_dir.mkdir(mode=0o700)
         env.update(XDG_SESSION_TYPE="x11", XDG_RUNTIME_DIR=str(run_dir))
@@ -176,7 +200,7 @@ class Run:
         if args.cosmic:
             env = self.cosmic(env)
         status = self.dir / "keypad.txt"
-        late = ["--late-ms", str(args.late_ms)]
+        late = ["--late-ms", str(args.late_ms), *([] if args.ask is None else ["--ask", args.ask])]
         fixture = ROOT / "clients/linux/fixtures/keypad.py"
         self.start("keypad", [args.fixture_python, str(fixture), str(status), "--toolkit", args.toolkit, *late], env)
 
@@ -262,6 +286,9 @@ def main() -> int:
     ap.add_argument("--cosmic", action="store_true", help="run on Wayland, in a hidden cosmic-comp")
     ap.add_argument("--compositor", default="cosmic-comp", help="path of cosmic-comp (for --cosmic)")
     ap.add_argument("--late-ms", type=int, default=0, help="the keypad shows results this much later (a slow app)")
+    ap.add_argument(
+        "--ask", metavar="TITLE", help="the keypad asks in a dialog before it shows the result ('': no title)"
+    )
     ap.add_argument("--client", default=str(ROOT / "clients/target/release/freefall-linux"))
     ap.add_argument("--brain-src", type=Path, default=ROOT / "src", help="src folder of the brain to measure")
     ap.add_argument("--python", default=str(ROOT / ".venv/bin/python"), help="Python with the brain installed")

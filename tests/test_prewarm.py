@@ -24,10 +24,10 @@ def test_the_warm_up_is_exactly_the_start_of_the_first_turn():
     asyncio.run(brain.run("rechne 3 plus 4"))
     warm, turn = provider.calls[0], provider.calls[1]
     assert warm["max_tokens"] == 1
-    assert warm["messages"][0].content == turn["messages"][0].content
-    head = warm["messages"][1].content
+    assert warm["messages"][:-1] == turn["messages"][:-1]
+    head = warm["messages"][-1].content
     assert head.startswith("Mode: background.\nElements (") and head.endswith('"7" @30,25\n')
-    assert turn["messages"][1].content.startswith(head) and "Task: rechne 3 plus 4" not in head
+    assert turn["messages"][-1].content.startswith(head) and "Task: rechne 3 plus 4" not in head
 
 
 def test_no_warm_up_outside_background_text_turns_or_without_a_table():

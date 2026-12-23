@@ -74,7 +74,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, build_context_blocks, system_prompt
+from .prompt import COMMANDS_ONLY, TEXT_FIRST_EXAMPLES, build_context, build_context_blocks, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -2223,10 +2223,12 @@ class Brain:
                 f"it, write inspect 0 0 {frame.width} {frame.height} and finish the turn."
             )
             logged += "\n(text only)"
+        if self.cfg.text_first and table and not self.cfg.guide:
+            context += "\n" + COMMANDS_ONLY
         images = ([] if text_only else list(frames)) + self.extra_images
         self.extra_images = []
         prompt = self._system_prompt(bool(table))
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [*self._opening(prompt), Message("user", context)]
         if self.next_step is not None:
             self._shadow_turn = (turn, logged)
         if self.training is not None:
@@ -2994,6 +2996,14 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
 
+    def _opening(self, prompt: str) -> list[Message]:
+        """What stands before a turn's own message, the same for every turn."""
+        out = [Message("system", prompt)]
+        if self.cfg.text_first and not self.cfg.guide:
+            for asked, answer in TEXT_FIRST_EXAMPLES:
+                out += [Message("user", asked), Message("assistant", answer)]
+        return out
+
     async def prewarm(self) -> bool:
         """Send the first turn's unchanging start (system prompt, hints and the
         element table) to the planner before the task arrives (while the user
@@ -3028,7 +3038,7 @@ class Brain:
         """Have the planner's server process this prompt start (one output
         token: a server may skip the prompt for none, NInfer does)."""
         try:
-            async for _ in self.provider.stream([Message("system", prompt), Message("user", head)], max_tokens=1):
+            async for _ in self.provider.stream([*self._opening(prompt), Message("user", head)], max_tokens=1):
                 pass
             self._warmed_head = head
             return True

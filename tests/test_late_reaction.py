@@ -110,3 +110,19 @@ def test_the_predicted_result_may_come_late():
 def test_other_predictions_leave_it_to_the_judge(plan):
     _, _, decider, _ = run([plan, DONE], [(0.02, "19")])
     assert asked(decider)
+
+
+def test_a_text_first_turn_starts_with_solved_examples_that_parse():
+    from freefall.brain.prompt import TEXT_FIRST_EXAMPLES
+    from freefall.commands import LineParser, Rejected
+
+    brain, *_ = make([DONE])
+    assert [m.role for m in brain._opening("p")] == ["system"]
+    brain.cfg.text_first = True
+    assert [m.role for m in brain._opening("p")] == ["system"] + ["user", "assistant"] * len(TEXT_FIRST_EXAMPLES)
+    for asked, answer in TEXT_FIRST_EXAMPLES:
+        rows = [line.split(" ", 2) for line in asked.splitlines() if line.startswith("#")]
+        table = {int(n[1:]): dict(role=r, title=t.split('"')[1], x=0, y=0, w=9, h=9) for n, r, t in rows}
+        parser = LineParser(width=100, height=100, elements=table)
+        parsed = parser.feed(answer) + parser.flush()
+        assert parsed and not parser.prose and not any(isinstance(p, Rejected) for p in parsed), parsed

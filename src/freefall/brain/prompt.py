@@ -167,6 +167,24 @@ LINUX_BACKGROUND_HINT = (
     "otherwise read the result from the elements or the screenshot and finish with done."
 )
 
+# Two solved turns in front of a text-first request (Linux Background mode),
+# always the same, so a server's prefix cache keeps them. With them Muse Glimmer
+# thought a quarter as long and wrote half as much before its first command.
+_EXAMPLE = "Example with another app, not the user's screen or task.\nElements:\n"
+TEXT_FIRST_EXAMPLES = (
+    (
+        _EXAMPLE + '#1 label "0"\n#2 button "C"\n#3 button "5"\n#4 button "8"\n#5 button "+"\n#6 button "="\n'
+        "Task: add 8 and 5",
+        'press "C" "8" "+" "5" "="\nexpect "13"',
+    ),
+    (
+        _EXAMPLE + '#1 textfield "Name" = "Kim"\n#2 textfield "City"\n#3 checkbox "Newsletter"\n#4 button "Next"\n'
+        "Task: set the city to Bonn and go to the next page",
+        'type #2 "Bonn"\npress "Next"',
+    ),
+)
+COMMANDS_ONLY = "Reply with the command lines only, no sentence before them."
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

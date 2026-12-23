@@ -66,9 +66,22 @@ def busy(names: list[str]) -> str:
         except OSError:
             continue
         for n in names:
-            if n and n in cmd and "auto_train" not in cmd:
+            if n and n in cmd and "auto_train" not in cmd and "written_train" not in cmd:
                 return n
     return ""
+
+
+def running(lock: Path) -> bool:
+    """Does the process that wrote the lock still run? A full disk once left
+    an empty one, and signal 0 to "process 0" always succeeds."""
+    try:
+        pid = int(lock.read_text())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def sample_lines(path: Path, n: int, rng: random.Random) -> list[str]:
@@ -174,12 +187,10 @@ def main() -> int:
         os.write(fd, str(os.getpid()).encode())
         os.close(fd)
     except FileExistsError:
-        try:
-            os.kill(int(lock.read_text() or 0), 0)
+        if running(lock):
             log("another run is active")
             return 0
-        except (OSError, ValueError):
-            lock.write_text(str(os.getpid()))
+        lock.write_text(str(os.getpid()))
     try:
         state_f = auto / "state.json"
         state = json.loads(state_f.read_text()) if state_f.exists() else {"trained_at_steps": 0}

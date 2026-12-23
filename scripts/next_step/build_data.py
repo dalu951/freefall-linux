@@ -669,7 +669,7 @@ def written_problems(data: dict) -> list[str]:
 
 
 def written(max_cands: int, rng, root: Path | None = None) -> dict[str, list]:
-    """Made-up tasks, split by app (15 % test): an app in the test set is one
+    """Made-up tasks, split by app (25 % test): an app in the test set is one
     the model never saw. A file with a problem stops the build."""
     out: dict[str, list] = {"train": [], "test": []}
     for f in sorted((root or Path(__file__).parent / "written").glob("*.json")):
@@ -680,7 +680,7 @@ def written(max_cands: int, rng, root: Path | None = None) -> dict[str, list]:
             name: list(element_cands([(clean(n), role_word(r)) for n, r in els]).values())
             for name, els in data["screens"].items()
         }
-        split = split_of(f.stem.rpartition("_")[0] or f.stem, 0.15)  # an app's languages stay together
+        split = split_of(f.stem.rpartition("_")[0] or f.stem, 0.25)  # an app's languages stay together
         for t in data["tasks"]:
             hist: list[str] = []
             for screen, gold in t["steps"]:

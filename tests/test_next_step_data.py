@@ -53,3 +53,14 @@ def test_examples_carry_the_right_label_and_keep_apps_apart():
     sums = bd.sums(96, random.Random(1), 50)["train"]
     steps = [r["cands"][r["label"]] for r in sums if r["group"] == sums[0]["group"]]
     assert steps[-2:] == ['press "=" [button]', "done"]
+
+
+def test_an_empty_lock_does_not_stop_the_hourly_training(tmp_path):
+    import os
+
+    import auto_train
+
+    lock = tmp_path / "lock"
+    for text, active in (("", False), ("0", False), (str(os.getpid()), True)):
+        lock.write_text(text)
+        assert auto_train.running(lock) is active

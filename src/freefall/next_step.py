@@ -327,7 +327,7 @@ class ShadowProcess:
         try:
             self._turns.put_nowait(dict(task=task, app=app, turn=turn, user=user, response=response))
         except queue.Full:
-            pass
+            pass  # still loading: the log only measures, a few turns less do not matter
 
     def _feed(self) -> None:
         try:

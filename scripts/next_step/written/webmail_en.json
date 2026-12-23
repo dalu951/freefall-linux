@@ -15,13 +15,13 @@
 {"task": "Never mind the label, I've got enough of them", "steps": [["label_dialog", "press \"Cancel\" [button]"], ["inbox", "done"]]},
 {"task": "I'd like a new label, Seeds, and it should sit under Allotment", "steps": [["inbox", "press \"Create new label\" [button]"], ["label_dialog", "type into \"Label name\" [field]"], ["label_dialog", "press \"Nest label under\" [check box]"], ["label_dialog", "type into \"Parent label\" [combo box]"], ["label_dialog", "press \"Create\" [button]"], ["inbox", "done"]]},
 {"task": "Write back: thanks for the warning, I'll water on Friday instead. Send it with the keyboard shortcut.", "steps": [["message", "press \"Reply\" [button]"], ["compose", "type into \"Message body\" [document]"], ["compose", "press ctrl+return"], ["message", "done"]]},
-{"task": "Email the bike shop at hello@spokeandchain.example and ask whether I can collect the bike on Saturday morning. Subject: collecting my bike.", "steps": [["inbox", "press \"Compose\" [button]"], ["compose", "type into \"To\" [field]"], ["compose", "type into \"Subject\" [field]"], ["compose", "type into \"Message body\" [document]"], ["compose", "press \"Send\" [button]"], ["inbox", "done"]]},
+{"task": "Email the bike shop at hello@example.org and ask whether I can collect the bike on Saturday morning. Subject: collecting my bike.", "steps": [["inbox", "press \"Compose\" [button]"], ["compose", "type into \"To\" [field]"], ["compose", "type into \"Subject\" [field]"], ["compose", "type into \"Message body\" [document]"], ["compose", "press \"Send\" [button]"], ["inbox", "done"]]},
 {"task": "any offers in today? check the promo tab", "steps": [["inbox", "press \"Promotions\" [tab]"], ["inbox", "done"]]},
 {"task": "Throw this draft away, I won't send it.", "steps": [["compose", "press \"Discard draft\" [button]"], ["inbox", "done"]]},
 {"task": "open the mail from the allotment society", "steps": [["message", "done"]]},
 {"task": "dig out anything from the dentist", "steps": [["inbox", "type into \"Search mail\" [field]"], ["inbox", "press return"], ["inbox", "done"]]},
 {"task": "I hate how replies get bundled together. Turn the conversation thing off.", "steps": [["inbox", "press \"Settings\" [button]"], ["settings", "press \"Conversation view\" [check box]"], ["settings", "press \"Save changes\" [button]"], ["inbox", "done"]]},
-{"task": "Pass this on to my neighbour, greta@hedgerow.example, she has the plot next to mine", "steps": [["message", "press \"Forward\" [button]"], ["compose", "type into \"To\" [field]"], ["compose", "press \"Send\" [button]"], ["message", "done"]]},
+{"task": "Pass this on to my neighbour, greta@example.org, she has the plot next to mine", "steps": [["message", "press \"Forward\" [button]"], ["compose", "type into \"To\" [field]"], ["compose", "press \"Send\" [button]"], ["message", "done"]]},
 {"task": "Tick everything on this page and archive the lot", "steps": [["inbox", "press \"Select all\" [check box]"], ["inbox", "press \"Archive\" [button]"], ["inbox", "done"]]}
 ]
 }

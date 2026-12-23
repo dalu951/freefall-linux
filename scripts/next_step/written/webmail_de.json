@@ -14,7 +14,7 @@
 {"task": "Was schreibt denn der Kegelverein? Mach das mal auf.", "steps": [["posteingang", "press \"Kegelverein – Einladung zur Weihnachtsfeier\" [link]"], ["lesen", "done"]]},
 {"task": "Die Mail hier gehört in den Vereinsordner", "steps": [["lesen", "press \"Verschieben nach\" [button]"], ["verschieben_menue", "press \"Verein\" [menu item]"], ["posteingang", "done"]]},
 {"task": "weg mit der Mail, am besten per Taste", "steps": [["lesen", "press delete"], ["posteingang", "done"]]},
-{"task": "Leite die Einladung an meine Schwester weiter, ihre Adresse ist lotte@beispiel.example", "steps": [["lesen", "press \"Weiterleiten\" [button]"], ["verfassen", "type into \"An\" [field]"], ["verfassen", "press \"Senden\" [button]"], ["lesen", "done"]]},
+{"task": "Leite die Einladung an meine Schwester weiter, ihre Adresse ist lotte@example.org", "steps": [["lesen", "press \"Weiterleiten\" [button]"], ["verfassen", "type into \"An\" [field]"], ["verfassen", "press \"Senden\" [button]"], ["lesen", "done"]]},
 {"task": "Vergiss die angefangene Nachricht, die schick ich nicht ab. Ja, wirklich wegwerfen.", "steps": [["verfassen", "press \"Verwerfen\" [button]"], ["verwerfen_dialog", "press \"Verwerfen\" [button]"], ["posteingang", "done"]]},
 {"task": "Stopp, nicht wegwerfen! Ich will doch weiterschreiben.", "steps": [["verwerfen_dialog", "press \"Abbrechen\" [button]"], ["verfassen", "done"]]},
 {"task": "Heb das als Entwurf auf und mach das Fenster zu, ich schreib morgen weiter", "steps": [["verfassen", "press \"Entwurf speichern\" [button]"], ["verfassen", "press \"Schließen\" [button]"], ["posteingang", "done"]]},

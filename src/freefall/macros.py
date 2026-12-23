@@ -226,7 +226,11 @@ class Macros:
                 continue
             if (form := template(k[len(scope) :], lines)) is not None:
                 votes[form] = votes.get(form, 0) + 1
-        forms = [form for form, n in votes.items() if n >= 2]
+        # On an empty screen the first press (C) may be missing: that run was
+        # done the same way, and the way with it is right on any screen.
+        forms = [
+            form for form, n in votes.items() if n + (0 if isinstance(form[0], int) else votes.get(form[1:], 0)) >= 2
+        ]
         lines = filled(max(forms, key=len), numbers) if forms else []
         return lines if portable(lines) else None
 

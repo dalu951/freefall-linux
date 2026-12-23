@@ -272,6 +272,9 @@ class Run:
                 print(f"    {t:6.2f} judged {names} in {r['ms']:.0f} ms {r.get('server') or ''}")
             elif kind in ("macro_replay", "macro_done", "early_done", "expected", "late_reaction", "run_done"):
                 print(f"    {t:6.2f} {kind} {r.get('error') or ''}")
+            elif kind == "stall":
+                who = "the whole process" if r["whole"] else r["where"]
+                print(f"    {t:6.2f} STALL {r['s']:.2f} s in {who}")
 
 
 def main() -> int:

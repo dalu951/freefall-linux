@@ -3483,7 +3483,8 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         marker = self._mark_agent_active()
-        with self.acting():
+        stalls = getattr(self.telemetry, "stalls", None)
+        with self.acting(), stalls(asyncio.get_running_loop()) if stalls else nullcontext():
             try:
                 return await self._run(task)
             except BaseException:

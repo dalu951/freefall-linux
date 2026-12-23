@@ -436,6 +436,13 @@ def test_only_two_that_were_done_the_same_way_count(tmp_path):
     assert m.alike("take 1 from 24", "s") == keys("C24-1=")
 
 
+def test_a_first_run_without_the_c_counts_for_the_way_with_it(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    m.learn("add 1 and 2", "s", ['press "1"', 'press "+"', 'press "2"', 'press "="'])
+    m.learn("add 3 and 4", "s", ['press "C"', 'press "3"', 'press "+"', 'press "4"', 'press "="'])
+    assert m.alike("add 5 and 6", "s") == ['press "C"', 'press "5"', 'press "+"', 'press "6"', 'press "="']
+
+
 def test_a_dialog_or_a_spoken_answer_is_no_pattern(tmp_path):
     m = Macros(tmp_path / "macros.jsonl")
     m.learn("pay 12", "s", [*keys("12"), 'press "OK"'], asks={2: "h"})

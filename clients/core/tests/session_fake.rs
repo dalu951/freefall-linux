@@ -1267,3 +1267,36 @@ fn a_frame_the_brain_waits_for_is_tried_until_the_window_is_repainted() {
     assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
     assert_eq!(c.log.len(), 1, "{:?}", c.log);
 }
+
+#[test]
+fn a_press_that_works_late_is_waited_for_before_the_frame_and_the_next_key() {
+    const LATE: Duration = Duration::from_millis(260); // GTK 4
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    *h.one_element.borrow_mut() = true;
+    *h.press_delay.borrow_mut() = LATE;
+    assert!(c.capture_once().unwrap());
+    let s = sent(&mut brain);
+    let table = &s.iter().find(|(k, _)| k == ev::AX_ELEMENTS).unwrap().1["table"];
+    let press = json!({"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background",
+        "element": {"table": table, "n": 1}});
+    let key = json!({"cmd_id": "c2", "line": "press tab", "frame_seq": 1, "mode": "background"});
+
+    let start = Instant::now();
+    command(&mut brain, &mut c, json!([press]));
+    let took = start.elapsed();
+    assert!(took >= LATE + Duration::from_millis(50), "{took:?}");
+    assert!(took < Duration::from_millis(700), "{took:?}");
+
+    // A key does not overtake the button pressed before it.
+    let mut both = press.clone();
+    both["cmd_id"] = json!("c3");
+    let start = Instant::now();
+    let r = command(&mut brain, &mut c, json!([both, key]));
+    assert!(r.iter().all(|r| r["ok"] == true), "{r:?}");
+    assert!(
+        start.elapsed() >= LATE + Duration::from_millis(150),
+        "{:?}",
+        start.elapsed()
+    );
+}

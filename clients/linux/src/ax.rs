@@ -26,6 +26,8 @@ pub struct AtspiAx<S: Source> {
     /// they are pressed by name (`press #N`), never matched to a pixel click.
     pub no_positions: bool,
     last_press: Option<(ObjRef, std::time::Instant)>,
+    /// When the buttons pressed so far have run their actions.
+    takes_effect: Option<std::time::Instant>,
 }
 
 impl<S: Source> AtspiAx<S> {
@@ -37,6 +39,7 @@ impl<S: Source> AtspiAx<S> {
             last_target: None,
             no_positions: false,
             last_press: None,
+            takes_effect: None,
         }
     }
 }
@@ -138,6 +141,12 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         .ok_or("stale_target")?
         .obj
         .clone();
+        // Buttons run their actions in the order they were pressed. Anything
+        // else acts at once and would overtake a press still under way.
+        let button = matches!(action, AxAction::Press) && element.role == "button";
+        if !button {
+            std::thread::sleep(self.press_pending());
+        }
         match action {
             AxAction::Press => {
                 if let Some((obj, at)) = &self.last_press
@@ -146,12 +155,22 @@ impl<S: Source> Accessibility for AtspiAx<S> {
                     std::thread::sleep(SAME_PRESS_GAP.saturating_sub(at.elapsed()));
                 }
                 let r = self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press");
-                self.last_press = Some((found, std::time::Instant::now()));
+                let now = std::time::Instant::now();
+                if button && r.is_ok() {
+                    self.takes_effect = Some(now + self.src.press_delay(&found));
+                }
+                self.last_press = Some((found, now));
                 r
             }
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
         }
+    }
+
+    fn press_pending(&self) -> std::time::Duration {
+        self.takes_effect
+            .map(|t| t.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_default()
     }
 
     fn active_target(&mut self) -> Option<TargetBinding> {
@@ -209,6 +228,24 @@ mod tests {
             ax.act(target, &pw, &AxAction::Insert("x".into())),
             Err("stale_target".into())
         );
+    }
+
+    #[test]
+    fn typing_waits_for_a_button_that_works_late() {
+        let late = std::time::Duration::from_millis(80);
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        ax.src.press_delay = late;
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let named = |n: &str| table.iter().find(|e| e.title.as_deref() == Some(n)).unwrap().clone();
+        assert!(ax.press_pending().is_zero());
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        assert!(!ax.press_pending().is_zero());
+        let start = std::time::Instant::now();
+        ax.act(target, &named("Name"), &AxAction::Insert("hi".into())).unwrap();
+        assert!(start.elapsed() >= late / 2, "{:?}", start.elapsed());
+        assert!(ax.press_pending().is_zero());
     }
 
     #[test]

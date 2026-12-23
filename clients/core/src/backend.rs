@@ -72,6 +72,12 @@ pub trait Accessibility {
     ) -> Option<AxElement> {
         None
     }
+    /// How long until the last press does its work. Some toolkits show a
+    /// button pressed first and run its action after that; a screen read
+    /// before then still shows the old state.
+    fn press_pending(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     /// Full screen: the app whose window is active, so its elements can be
     /// pressed by name. None (the default): full screen reads no tree.
     fn active_target(&mut self) -> Option<TargetBinding> {

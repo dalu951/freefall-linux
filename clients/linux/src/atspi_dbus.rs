@@ -37,6 +37,24 @@ const COORD_WINDOW: u32 = 1;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// A button's action after `DoAction`: GTK 4 shows it pressed for 250 ms
+/// first (gtk_widget_activate), Qt for 100 ms (animateClick). GTK 3 runs it
+/// before it answers.
+const GTK4_PRESS: Duration = Duration::from_millis(260);
+const QT_PRESS: Duration = Duration::from_millis(110);
+
+fn press_delay_of(toolkit: &str, version: &str) -> Duration {
+    match toolkit.to_lowercase().as_str() {
+        "qt" => QT_PRESS,
+        _ if is_gtk4(toolkit, version) => GTK4_PRESS,
+        _ => Duration::ZERO,
+    }
+}
+
+fn is_gtk4(toolkit: &str, version: &str) -> bool {
+    toolkit.eq_ignore_ascii_case("gtk") && version.starts_with("4.")
+}
+
 /// Objects read at the same time: enough to hide the round trips, and far
 /// below what the accessibility bus lets one connection have open.
 const AT_ONCE: usize = 16;
@@ -94,8 +112,8 @@ pub struct DbusSource {
     coords: u32,
     /// Filled by `walking`, emptied by `walked`.
     ahead: Ahead,
-    /// Connections already asked whether they are GTK 4.
-    gtk4: HashMap<String, bool>,
+    /// Each application's toolkit name and version, asked once.
+    toolkits: HashMap<String, (String, String)>,
 }
 
 /// Each parent's children in order, for the parents whose every child is
@@ -159,7 +177,7 @@ impl DbusSource {
             conn,
             coords: COORD_SCREEN,
             ahead: HashMap::new(),
-            gtk4: HashMap::new(),
+            toolkits: HashMap::new(),
         })
     }
 
@@ -261,20 +279,22 @@ impl DbusSource {
             .collect())
     }
 
-    /// GTK 4 answers `Cache.GetItems` from its live tree. Others keep a cache
-    /// of their own that can be behind (GTK 3) or leave objects out, so only
-    /// GTK 4 is read this way.
-    fn is_gtk4(&mut self, app: &ObjRef) -> bool {
-        if let Some(known) = self.gtk4.get(&app.bus) {
-            return *known;
+    /// Toolkit name and version of the application behind `bus`.
+    fn toolkit(&mut self, bus: &str) -> (String, String) {
+        if let Some(known) = self.toolkits.get(bus) {
+            return known.clone();
         }
+        // GTK 4 has its root object at a path of its own.
+        let Some(app) = self.apps().unwrap_or_default().into_iter().find(|a| a.bus == bus) else {
+            return Default::default();
+        };
         let text = |name| {
             self.prop::<String>(&app.bus, &app.path, APPLICATION, name)
                 .unwrap_or_default()
         };
-        let yes = text("ToolkitName").eq_ignore_ascii_case("gtk") && text("Version").starts_with("4.");
-        self.gtk4.insert(app.bus.clone(), yes);
-        yes
+        let found = (text("ToolkitName"), text("Version"));
+        self.toolkits.insert(bus.to_string(), found.clone());
+        found
     }
 
     /// The whole application in three rounds instead of one per row.
@@ -402,7 +422,10 @@ impl Source for DbusSource {
     }
 
     fn walking(&mut self, app: &ObjRef) {
-        self.ahead = if self.is_gtk4(app) {
+        // GTK 4 answers `Cache.GetItems` from its live tree. Others keep a
+        // cache of their own that can be behind or leave objects out.
+        let (toolkit, version) = self.toolkit(&app.bus);
+        self.ahead = if is_gtk4(&toolkit, &version) {
             self.read_ahead(app).unwrap_or_default() // the walk asks each object itself
         } else {
             HashMap::new()
@@ -449,6 +472,11 @@ impl Source for DbusSource {
         } else {
             Err("bad_command: the action was refused".into())
         }
+    }
+
+    fn press_delay(&mut self, o: &ObjRef) -> Duration {
+        let (toolkit, version) = self.toolkit(&o.bus);
+        press_delay_of(&toolkit, &version)
     }
 
     fn grab_focus(&mut self, o: &ObjRef) -> Result<(), String> {
@@ -516,5 +544,13 @@ mod tests {
         assert_eq!(paths("/w"), Some(vec!["/a", "/b"]));
         assert_eq!(paths("/b"), Some(vec![]));
         assert_eq!((paths("/a"), paths("/a/x")), (None, None));
+    }
+
+    #[test]
+    fn only_toolkits_that_press_late_are_waited_for() {
+        assert_eq!(press_delay_of("GTK", "4.14.5"), GTK4_PRESS);
+        assert_eq!(press_delay_of("Qt", "6.4.2"), QT_PRESS);
+        assert_eq!(press_delay_of("gtk", "3.24.41"), Duration::ZERO);
+        assert_eq!(press_delay_of("", ""), Duration::ZERO);
     }
 }

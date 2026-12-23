@@ -561,7 +561,8 @@ impl Walk<'_> {
             text,
             enabled,
             rect,
-            dialog: !secure && is_dialog(info.role, &info.role_name),
+            // GTK gives a window of its own that blocks the app no dialog role.
+            dialog: !secure && (is_dialog(info.role, &info.role_name) || has_state(&info.states, state::MODAL)),
             children: Vec::new(),
         };
         if secure {

@@ -106,6 +106,10 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
+    def dialogs(self) -> list[str]:
+        """Title and text of the open dialogs. An OK button alone says little."""
+        return list(dict.fromkeys(el["dialog"] for el in self.elements.values() if el.get("dialog")))
+
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 

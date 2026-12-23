@@ -65,7 +65,7 @@ from ..safety.gate import (
     presses_focus,
 )
 from ..safety.acting import acting
-from ..elements import STATE_TEXT_ROLES
+from ..elements import PROMPT_VALUE_CHARS, STATE_TEXT_ROLES
 from ..macros import parts as macro_parts
 from ..macros import screen_state
 from ..task_examples import render as render_examples
@@ -288,6 +288,10 @@ PLAYED_BACK = "Played back the learned steps; the screen shows the same result a
 # A change this long after an action still counts as the app's answer to it.
 LATE_REACTION_S = 2.5
 CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
+
+
+# The reply ended without a word, often after thinking up to the token limit.
+NO_TEXT = "the planner returned no text"
 
 
 def _texts(table) -> set[str]:
@@ -687,6 +691,9 @@ class Brain:
         self._expected: tuple[str, int] | None = None
         # What a turn without any command says the app shows, when it does.
         self._claimed: str | None = None
+        # A result the model predicted and the app has not shown yet.
+        self._missed: str | None = None
+        self._dialogs: set[str] = set()  # open dialogs the planner has seen
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -2200,7 +2207,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=self._listed(table) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
@@ -2390,7 +2397,7 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    raise ProviderError(NO_TEXT)
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid
@@ -2917,6 +2924,11 @@ class Brain:
                 return True
         return False
 
+    def _listed(self, table) -> list[str]:
+        """The prompt's element lines, with the question of an open dialog once at the end."""
+        asks = [f"(open dialog: {quote(d[:PROMPT_VALUE_CHARS])})" for d in table.dialogs()]
+        return table.lines(self.space) + asks
+
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
         can read the result label instead of only squinting at pixels."""
@@ -2926,6 +2938,8 @@ class Brain:
         # table read before this frame: its values could contradict the image.
         table = self.elements.for_frame(frame.width, frame.height)
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
+        if state and (asks := table.dialogs()):
+            state = "; ".join(f"an open dialog still asks {quote(d[:PROMPT_VALUE_CHARS])}" for d in asks) + "; " + state
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
     def frontmost_app(self) -> str | None:
@@ -3033,7 +3047,7 @@ class Brain:
             feedback=[],
             hints=self.hints,
             space=self.space,
-            elements=table.lines(self.space),
+            elements=self._listed(table),
             elements_truncated=table.truncated,
             stable_first=True,
         )
@@ -3148,8 +3162,18 @@ class Brain:
             and not any(text in c for c in done if c.startswith("type"))
             and not table.truncated
             and text not in _shown(table)
+            and self._acted_on_the_numbers(done, table)
         ):
             self._expected = (text, table.frame_seq)
+
+    def _acted_on_the_numbers(self, done: list[str], table) -> bool:
+        """Every number of the task was pressed or typed. Else the prediction
+        may be right about another task (8 and 5 copied from the example)."""
+        acted = ""
+        for line in done:
+            for n, quoted in re.findall(r'#(\d+)|"([^"]*)"', line):
+                acted += quoted or element_name(table.elements.get(int(n), {}) if n else {}) or ""
+        return all(n in acted for n in re.findall(r"\d+", self.task))
 
     async def _expected_shown(self, expected: tuple[str, int] | None) -> bool:
         """The app now says exactly what the model said it would once its
@@ -3233,20 +3257,33 @@ class Brain:
             # judge got a screenshot to read instead, which takes a
             # local model longer and says less than the text.
             await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            seen, self._dialogs = self._dialogs, self._open_dialogs()
+            if self._dialogs - seen:
+                # A judge that sees little more than an OK button said done.
+                return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete. "
-            "Answer yes only if the screen shows the result of every part of the task, not just "
-            "the first step (an opened app is not a finished calculation, search or message). "
-            "Old content that was there before these actions does not count."
-            + f"\nActions so far: {'; '.join(self.confirmed[-8:]) or 'none'}"
-            + (state := await self._app_state(frame)),
+            text=self._whole_task() + (state := await self._app_state(frame)),
             images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
             return None
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
+
+    def _whole_task(self) -> str:
+        """The question whether all of the task is done, not one claim about it."""
+        return (
+            f"Task: {self.task}\nExpected effect: everything the task asks for is complete. "
+            "Answer yes only if the screen shows the result of every part of the task, not just "
+            "the first step (an opened app is not a finished calculation, search or message). "
+            "Old content that was there before these actions does not count."
+            f"\nActions so far: {'; '.join(self.confirmed[-8:]) or 'none'}"
+        )
+
+    def _open_dialogs(self) -> set[str]:
+        table = getattr(self.elements, "latest", None)
+        return set(table.dialogs()) if table else set()
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -3265,7 +3302,10 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + (state := await self._app_state(frame)),
+            # "The app shows 13" is true and still not the task: a claim is
+            # judged by what was asked for.
+            text=(self._whole_task() if self._claimed else f"Task: {self.task}\nExpected effect: {summary}")
+            + (state := await self._app_state(frame)),
             images=[] if self.cfg.text_first and state.strip() else [frame],
         )
         if not answers or answers[0].probability is None:
@@ -3449,8 +3489,15 @@ class Brain:
                 break
             turn += 1
             early = None
+            if turn == 1:
+                self._dialogs = self._open_dialogs()  # the task may be about this one
+            if self._expected is not None:
+                self._missed = self._expected[0]
             if (
                 self._turn_mutated
+                # What the last turn expected to see is not there: not the end,
+                # however sure a judge may be. The planner looks first.
+                and self._expected is None
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 # A turn that only opened an app: the screen now shows that app,
                 # which a judge easily reads as "done" for "open X and do Y"
@@ -3560,7 +3607,10 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
-                unreadable = self._model_failed and unreadable_reply(exc)
+                # A small model that thought up to the token limit. With
+                # text_first asking again sends no screenshot a second time.
+                silent = self._model_failed and self.cfg.text_first and str(exc) == NO_TEXT
+                unreadable = self._model_failed and (unreadable_reply(exc) or silent)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
                     # reply (Ollama's Qwen tool-call parser) and nothing of
@@ -3570,7 +3620,10 @@ class Brain:
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
                     self.feedback.append(
-                        "Your last reply could not be read by the model server. Answer in plain command "
+                        "Your last reply had no command line in it. The task is the line that starts with Task. "
+                        "Write the command lines right away."
+                        if silent
+                        else "Your last reply could not be read by the model server. Answer in plain command "
                         "lines only, one per line, with no XML or tool-call markup."
                     )
                     turn -= 1  # the same turn again
@@ -3600,7 +3653,7 @@ class Brain:
                 if self._model_failed and (step := next_step(exc)):
                     tried = " after one retry" if blip_retried else ""
                     result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
-                if unreadable and reread:
+                if unreadable and reread and not silent:
                     result.error = (
                         "the model server could not read the model's reply twice in a row, so the task "
                         f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
@@ -3695,7 +3748,8 @@ class Brain:
                 if (
                     self.cfg.verify_done
                     and early_p is not None
-                    and early_p >= self.cfg.done_threshold
+                    # A mere claim does not turn its no into a yes either.
+                    and (early_p >= self.cfg.done_threshold or self._claimed is not None)
                     and not acted
                     and not self._frames_held_now()
                     and early_view == self._view()
@@ -3703,7 +3757,7 @@ class Brain:
                     # step_done just judged this very screen, on the stricter
                     # question (the whole task): the same answer, not a second call.
                     p = early_p
-                    self._log("done_check", ok=True, reason="judged before this turn", p=p)
+                    self._log("done_check", ok=p >= self.cfg.done_threshold, reason="judged before this turn", p=p)
                 else:
                     p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
@@ -3801,8 +3855,14 @@ class Brain:
             appeared = frozenset()
             if self._state_before is not None and not self.said and (proven or result.verified_p is not None):
                 appeared = (await self._screen_state() or frozenset()) - self._state_before
+            table = self.elements.latest if self.elements is not None else None
+            unseen = self._missed is not None and not proven and (table is None or self._missed not in _shown(table))
             try:
-                if result.verified_p is None and not proven and self._macro == lines:
+                if unseen:
+                    # Judged done, but never with the result the model had
+                    # predicted: nothing to play back unasked.
+                    self._log("macro_skipped", expected=self._missed)
+                elif result.verified_p is None and not proven and self._macro == lines:
                     pass  # a playback that finished on its own is no new evidence
                 elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven):
                     self._log("macro_learned", lines=len(lines))

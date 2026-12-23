@@ -6,14 +6,7 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
-use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, Source};
-
-/// GTK ignores a button's second "click" action while the first one's press
-/// animation runs (GtkButton's 250 ms activate timeout): "1000" typed at
-/// 0.2 s per key came out as "100". A second press of the same object waits
-/// this long after the first, also with other buttons pressed in between
-/// ("19+12" came out as 9+12 or 19+2).
-const SAME_PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
+use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, SAME_PRESS_GAP, Source};
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
@@ -152,7 +145,7 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         match action {
             AxAction::Press => {
                 if let Some((_, at)) = self.pressed.iter().rev().find(|(obj, _)| *obj == found) {
-                    std::thread::sleep(SAME_PRESS_GAP.saturating_sub(at.elapsed()));
+                    std::thread::sleep(self.src.repeat_gap(&found).saturating_sub(at.elapsed()));
                 }
                 let r = self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press");
                 let now = std::time::Instant::now();

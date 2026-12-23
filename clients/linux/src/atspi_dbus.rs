@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use zbus::blocking::Connection;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
 
-use crate::atspi::{MAX_NODES, NodeInfo, ObjRef, Source, press_action_index};
+use crate::atspi::{MAX_NODES, NodeInfo, ObjRef, SAME_PRESS_GAP, Source, press_action_index};
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -48,6 +48,16 @@ fn press_delay_of(toolkit: &str, version: &str) -> Duration {
         "qt" => QT_PRESS,
         _ if is_gtk4(toolkit, version) => GTK4_PRESS,
         _ => Duration::ZERO,
+    }
+}
+
+fn repeat_gap_of(toolkit: &str, version: &str) -> Duration {
+    match toolkit.to_lowercase().as_str() {
+        // The click has run before the press returns.
+        "gtk" if version.starts_with("3.") => Duration::ZERO,
+        // A press during the last one's animation starts it again: one click.
+        "qt" => QT_PRESS + Duration::from_millis(40),
+        _ => SAME_PRESS_GAP,
     }
 }
 
@@ -479,6 +489,11 @@ impl Source for DbusSource {
         press_delay_of(&toolkit, &version)
     }
 
+    fn repeat_gap(&mut self, o: &ObjRef) -> Duration {
+        let (toolkit, version) = self.toolkit(&o.bus);
+        repeat_gap_of(&toolkit, &version)
+    }
+
     fn grab_focus(&mut self, o: &ObjRef) -> Result<(), String> {
         let ok: bool = self.call(&o.bus, &o.path, COMPONENT, "GrabFocus", &())?;
         if ok {
@@ -544,6 +559,15 @@ mod tests {
         assert_eq!(paths("/w"), Some(vec!["/a", "/b"]));
         assert_eq!(paths("/b"), Some(vec![]));
         assert_eq!((paths("/a"), paths("/a/x")), (None, None));
+    }
+
+    #[test]
+    fn only_measured_toolkits_repeat_a_press_sooner() {
+        assert_eq!(repeat_gap_of("gtk", "3.24.41"), Duration::ZERO);
+        assert!(repeat_gap_of("Qt", "6.4.2") > QT_PRESS);
+        for (toolkit, version) in [("GTK", "4.14.5"), ("gtk", ""), ("Chromium", "140"), ("", "")] {
+            assert_eq!(repeat_gap_of(toolkit, version), SAME_PRESS_GAP);
+        }
     }
 
     #[test]

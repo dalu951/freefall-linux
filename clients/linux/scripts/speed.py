@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How long a task takes from the typed request to the end, over the whole
-chain: the real client, the real brain and a real GTK window.
+chain: the real client, the real brain and a real window.
 
     python3 clients/linux/scripts/speed.py                      # stand-in model
     python3 clients/linux/scripts/speed.py --config FILE        # your own model
@@ -15,7 +15,7 @@ Each task is checked against what the keypad shows at the end: a fast wrong
 answer counts as wrong. "new" tasks are sums nobody asked for before; "known"
 ones repeat one sum, which the brain learns and then plays back.
 
-Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --gtk 3), a Python
+Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --toolkit gtk3, or qt6 with PyQt6), a Python
 with the brain installed (--python, default: this checkout's .venv) and the
 built client (--client, default: clients/target/release/freefall-linux).
 """
@@ -141,13 +141,14 @@ class Run:
         env.update(XDG_SESSION_TYPE="x11", XDG_RUNTIME_DIR=str(run_dir))
         env.pop("AT_SPI_BUS_ADDRESS", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", GSK_RENDERER="cairo", GTK_MODULES="gail:atk-bridge")
+        env.update(QT_QPA_PLATFORM="xcb", QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
         prop = ["org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"]
         bus = ["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", *prop]
         subprocess.run(bus, env=env, check=True, stdout=subprocess.DEVNULL)
         status = self.dir / "keypad.txt"
         late = ["--late-ms", str(args.late_ms)]
         fixture = ROOT / "clients/linux/fixtures/keypad.py"
-        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--gtk", args.gtk, *late], env)
+        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--toolkit", args.toolkit, *late], env)
 
         config = args.config
         if config is None:
@@ -224,7 +225,7 @@ def main() -> int:
     ap.add_argument("--judge-ms", type=float, default=400, help="stand-in model: time per check")
     ap.add_argument("--new", type=int, default=3, help="sums asked once")
     ap.add_argument("--known", type=int, default=3, help="repeats of one sum after it was learned")
-    ap.add_argument("--gtk", choices=["3", "4"], default="4")
+    ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")
     ap.add_argument("--late-ms", type=int, default=0, help="the keypad shows results this much later (a slow app)")
     ap.add_argument("--client", default=str(ROOT / "clients/target/release/freefall-linux"))
     ap.add_argument("--brain-src", type=Path, default=ROOT / "src", help="src folder of the brain to measure")

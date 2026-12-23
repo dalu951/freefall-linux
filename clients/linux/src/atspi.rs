@@ -210,11 +210,21 @@ pub trait Source {
     fn press_delay(&mut self, _obj: &ObjRef) -> std::time::Duration {
         std::time::Duration::ZERO
     }
+    /// How long after a press of `obj` a second one is sure to count.
+    fn repeat_gap(&mut self, _obj: &ObjRef) -> std::time::Duration {
+        SAME_PRESS_GAP
+    }
     fn grab_focus(&mut self, obj: &ObjRef) -> Result<(), String>;
     /// EditableText.InsertText at the caret (the end when there is none).
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
 }
 
+/// GTK4 ignores a button's second "click" action while the first one's press
+/// animation runs (GtkButton's 250 ms activate timeout): "1000" typed at
+/// 0.2 s per key came out as "100". A second press of the same object waits
+/// this long after the first, also with other buttons pressed in between
+/// ("19+12" came out as 9+12 or 19+2). Also for toolkits nobody measured.
+pub const SAME_PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
 /// Siblings read in one batch.
@@ -619,6 +629,7 @@ pub mod tests {
         pub info_reads: Vec<ObjRef>,
         pub acted: Vec<(String, ObjRef)>,
         pub press_delay: std::time::Duration,
+        pub repeat_gap: Option<std::time::Duration>,
     }
 
     pub fn obj(bus: &str, path: &str) -> ObjRef {
@@ -823,6 +834,9 @@ pub mod tests {
         }
         fn press_delay(&mut self, _o: &ObjRef) -> std::time::Duration {
             self.press_delay
+        }
+        fn repeat_gap(&mut self, _o: &ObjRef) -> std::time::Duration {
+            self.repeat_gap.unwrap_or(SAME_PRESS_GAP)
         }
         fn grab_focus(&mut self, o: &ObjRef) -> Result<(), String> {
             self.acted.push(("focus".into(), o.clone()));

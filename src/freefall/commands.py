@@ -679,6 +679,10 @@ STUCK_COMMAND = re.compile(
     r"""^([^"]*[.!?:\u2026])((?:press|type|click|double|drag|scroll|hold|focus|open|inspect)\s+(?:["#]|\d).*)$""", re.S
 )
 
+# `press "1" "2" "+"`: several named elements in one line, pressed in order.
+PRESS_LIST = re.compile(r"""\s*(?:[-*]\s+)?press((?:\s+"[^"]+"){2,})\s*$""", re.I)
+# The same line still being written: every name before the last quote is whole.
+PRESS_LIST_BEGUN = re.compile(r"""(\s*press)((?:\s+"[^"]+")+)(\s+"[^"]*)$""", re.I)
 _THOUGHT = re.compile(r"<\|start\|>\s*assistant\s+to=self\b.*?(?:<\|(?:eom|eot)\|>|$)", re.S)
 _ADDRESS = re.compile(r"<\|start\|>\s*assistant\b(?:\s+to=user\b)?")
 
@@ -760,19 +764,36 @@ class LineParser:
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
             out.extend(self._line(line))
+        if not (self.in_tool_call or self.in_fence or self.in_thought):
+            line = self._after_sentence(self.buffer)
+            if m := PRESS_LIST_BEGUN.match(line):
+                # The first press need not wait for the end of the line.
+                self.buffer = m[1] + m[3]
+                out.extend(self._presses(m[2]))
+            else:
+                self.buffer = line
         return out
+
+    def _presses(self, names: str) -> list[Parsed]:
+        return [p for name in re.findall(r'"[^"]+"', names) for p in self._line(f"press {name}")]
+
+    def _after_sentence(self, line: str) -> str:
+        """`line` without a sentence stuck to the front of its command."""
+        stuck = STUCK_COMMAND.match(line)
+        # Only a sentence in front: a line that is a command stays whole.
+        if not stuck or "<|" in stuck[1] or parse_line(stuck[1], elements=self.elements) is not None:
+            return line
+        self.prose.append(stuck[1].strip())
+        return stuck[2]
 
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
         return self._line(line) if line.strip() else []
 
     def _line(self, line: str) -> list[Parsed]:
-        line = self._drop_template(self._drop_header(line))
-        if stuck := STUCK_COMMAND.match(line):
-            # Only a sentence in front: a line that is a command stays whole.
-            if parse_line(stuck[1], elements=self.elements) is None:
-                self.prose.append(stuck[1].strip())
-                line = stuck[2]
+        line = self._after_sentence(self._drop_template(self._drop_header(line)))
+        if m := PRESS_LIST.match(line):
+            return self._presses(m[1])
         stripped = line.strip()
         if not stripped:
             return []

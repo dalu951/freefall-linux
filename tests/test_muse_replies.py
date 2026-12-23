@@ -78,3 +78,26 @@ def test_a_command_with_such_text_inside_stays_whole():
 )
 def test_an_answer_without_its_markup(reply):
     assert without_markup(reply) == "0.97"
+
+
+LIST = "press " + " ".join(f'"{k}"' for k in KEYS)
+
+
+@pytest.mark.parametrize(
+    "text", [LIST, LIST + "\n", "Rechne 12 + 7 aus." + LIST, f"Ich rechne.<|start|>assistant to={LIST}<|eot|>"]
+)
+@pytest.mark.parametrize("step", [1, 4, 10_000])
+def test_several_presses_in_one_line(text, step):
+    parser = LineParser(width=500, height=600, elements=TABLE)
+    out = []
+    for i in range(0, len(text), step):
+        out += parser.feed(text[i : i + step])
+    assert raws(out + parser.flush()) == PRESSES
+
+
+@pytest.mark.parametrize("before", ["", "Rechne 12 + 7 aus."])
+def test_the_first_of_several_presses_does_not_wait_for_the_line(before):
+    parser = LineParser(width=500, height=600, elements=TABLE)
+    assert parser.feed(before + 'press "C"') == []
+    assert raws(parser.feed(' "1')) == ['press "C"']
+    assert raws(parser.feed('" "2" "')) == ['press "1"', 'press "2"']

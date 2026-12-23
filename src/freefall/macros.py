@@ -14,6 +14,10 @@ the run (texts and field values that were not there before), kept as hashes, so
 no app content is stored. Anything missing, extra, or there before the playback
 started, and the model looks as before.
 
+Two learned tasks that differ only in their numbers and were done the same way
+also show how to do a third ("add 12 and 7", "add 19 and 12", then "add 33 and
+22"). Its result is unknown, so the model plans or judges that one as well.
+
 A line that answered a dialog keeps a hash of the dialog's text. It plays back
 only while exactly that dialog is open: an OK is never given to another question.
 """
@@ -57,6 +61,53 @@ def task_key(task: str, scope: str) -> str:
 
 def portable(lines: list[str]) -> bool:
     return 0 < len(lines) <= MAX_LINES and all(PORTABLE.fullmatch(line.strip()) for line in lines)
+
+
+NUMBER = re.compile(r"\d+")
+DIGIT = re.compile(r'press "(\d)"', re.I)
+Template = tuple[str | int, ...]  # lines, and for a number its place in the task
+
+
+def template(task: str, lines: list[str]) -> Template | None:
+    """The lines with the task's numbers taken out. None unless each number
+    was entered, digit by digit or in typed text, and no other one was."""
+    numbers = NUMBER.findall(task)
+    if not numbers or len(set(numbers)) != len(numbers):
+        return None  # two equal numbers: which one went where?
+    out: list[str | int] = []
+    used: set[int] = set()
+    run = ""
+    for line in [*lines, ""]:
+        if m := DIGIT.fullmatch(line):
+            run += m[1]
+            continue
+        if run:
+            if run not in numbers:
+                return None
+            out.append(numbers.index(run))
+            used.add(numbers.index(run))
+            run = ""
+        if line.lower().startswith("type "):
+            typed = NUMBER.findall(line)
+            if any(n not in numbers for n in typed):
+                return None
+            used.update(numbers.index(n) for n in typed)
+            line = NUMBER.sub(lambda m: f"\0{numbers.index(m[0])}\0", line)
+        elif NUMBER.search(line):
+            return None  # press "F5", wait 300: may or may not go with the task
+        if line:
+            out.append(line)
+    return tuple(out) if len(used) == len(numbers) else None
+
+
+def filled(form: Template, numbers: list[str]) -> list[str]:
+    out = []
+    for part in form:
+        if isinstance(part, int):
+            out += [f'press "{d}"' for d in numbers[part]]
+        else:
+            out.append(re.sub("\0(\\d+)\0", lambda m: numbers[int(m[1])], part))
+    return out
 
 
 def ask_key(dialog: str) -> str:
@@ -156,6 +207,28 @@ class Macros:
 
     def get(self, task: str, scope: str) -> list[str] | None:
         return self.items.get(task_key(task, scope))
+
+    def alike(self, task: str, scope: str) -> list[str] | None:
+        """Lines for a task never done, from at least two learned ones that
+        differ from it only in their numbers and were done the same way. Of
+        several ways the longest: it also clears what was there before."""
+        key = task_key(task, scope)
+        numbers = NUMBER.findall(key[len(scope) :])
+        if not numbers:
+            return None
+        shape = NUMBER.sub("0", key[len(scope) :])
+        votes: dict[Template, int] = {}
+        for k, lines in self.items.items():
+            if not k.startswith(f"{scope}\n") or NUMBER.sub("0", k[len(scope) :]) != shape:
+                continue
+            # A dialog may ask about the numbers, an answer may tell them.
+            if k in self.asks or k in self.spoken:
+                continue
+            if (form := template(k[len(scope) :], lines)) is not None:
+                votes[form] = votes.get(form, 0) + 1
+        forms = [form for form, n in votes.items() if n >= 2]
+        lines = filled(max(forms, key=len), numbers) if forms else []
+        return lines if portable(lines) else None
 
     def answers(self, task: str, scope: str) -> dict[int, str]:
         return self.asks.get(task_key(task, scope), {})

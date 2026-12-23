@@ -285,6 +285,8 @@ FIRST_TABLE_WAIT_S = 2.0
 WARM_WAIT_S = 2.0
 # How long a learned run waits for the app it opened before the model looks.
 MACRO_OPEN_WAIT_S = 3.0
+# For the planner's own reply to a turn played from tasks with other numbers.
+SECOND_OPINION_S = 3.0
 MACRO_DIALOG_WAIT_S = 1.0  # the same for a dialog to open or close
 PLAYED_BACK = "Played back the learned steps; the screen shows the same result as before"
 # A change this long after an action still counts as the app's answer to it.
@@ -678,6 +680,7 @@ class Brain:
         self._shadow_turn = None
         self._shadow_tasks: set = set()
         self._macro: list[str] | None = None
+        self._alike = False  # _macro comes from tasks with other numbers (Macros.alike)
         self._base_table: list[str] | None = None  # text-first runs: the table the prompt starts with
         self._warmed_head = ""  # the prompt start last sent ahead (_warm)
         self._warming: asyncio.Future | None = None
@@ -2313,10 +2316,13 @@ class Brain:
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         replayed = bool(self._macro_parts)
+        second = None
         if replayed:
             # A learned run: its lines now, the model takes over after them.
             part = self._macro_parts.pop(0)
-            self._log("macro_replay", lines=len(part))
+            self._log("macro_replay", lines=len(part), alike=self._alike)
+            if self._alike and turn == 1:
+                second = asyncio.ensure_future(self._whole_reply(messages, images))
             stream = replay("\n".join(part) + "\n")
             if turn == 1:
                 # The dialog is still to come: ask now what was asked about it
@@ -2437,6 +2443,8 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if second is not None and table is not None and not self._stopping():
+                parser.expected = self._second_opinion(await second, parser, table, frame, ran_before)
             if table is not None:
                 self._shown_before |= _shown(table)
             if parser.expected and n_cmds and not rejected and table is not None:
@@ -2463,6 +2471,8 @@ class Brain:
         finally:
             if replan_task:
                 replan_task.cancel()
+            if second is not None and not second.done():
+                second.cancel()
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -3204,6 +3214,27 @@ class Brain:
         same = parse_line(line, width=self.table.width, height=self.table.height, elements=self.table)
         return line if not isinstance(same, Rejected) and command_element(same) == el else None
 
+    async def _whole_reply(self, messages: list[Message], images: list) -> str:
+        """The planner's reply to a turn that is already being played; "" when
+        it fails or takes too long (the judge looks then)."""
+        try:
+            async with asyncio.timeout(SECOND_OPINION_S):
+                stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+                return "".join([chunk async for chunk in stream])
+        except Exception as exc:
+            self._log("second_opinion_error", error=type(exc).__name__)
+            return ""
+
+    def _second_opinion(self, reply: str, played: LineParser, table, frame: Frame, ran: int) -> str | None:
+        """The result the planner expects, if it would have done just what was
+        played. Else None: then nothing proves the playback right."""
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table)
+        planned = [p for p in parser.feed(reply) + parser.flush() if getattr(p, "verb", "") != "done"]
+        lines = [f"{p.as_written} (ok)" for p in planned if not isinstance(p, Rejected)]
+        same = len(lines) == len(planned) and lines == self.confirmed[ran:]
+        self._log("second_opinion", same=same, expected=parser.expected)
+        return parser.expected if same else None
+
     async def _macro_finished(self) -> bool:
         """The learned steps all ran and show the result the model judged done
         in earlier runs (Macros.finished): no need to ask it again."""
@@ -3521,6 +3552,12 @@ class Brain:
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
             else None
         )
+        # Played like a learned run, while the model plans the same turn: its
+        # lines and its `expect` tell whether that was right.
+        self._alike = False
+        if self._macro is None and self.macros is not None and self.cfg.text_first and not self.cfg.dry_run:
+            self._macro = None if self.cfg.guide else self.macros.alike(task, self.macro_scope)
+            self._alike = self._macro is not None
         self._macro_parts = macro_parts(self._macro, self.macros.answers(task, self.macro_scope)) if self._macro else []
         if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
@@ -3888,7 +3925,7 @@ class Brain:
             if playing and self._macro_parts:
                 # False: the model takes over from what is on screen.
                 plays_on = await self._macro_goes_on()
-            elif not playing and not unchanged and await self._expected_shown(self._expected):
+            elif (not playing or self._alike) and not unchanged and await self._expected_shown(self._expected):
                 result.status, result.summary, proven = (
                     "done",
                     f"the app shows {self._expected[0]!r}, as expected",

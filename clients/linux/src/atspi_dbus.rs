@@ -5,6 +5,7 @@
 //! Never run on real Linux by its author: cross-checked from macOS; the Xvfb
 //! end-to-end test exercises it against at-spi2-core and a GTK app.
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use serde::de::DeserializeOwned;
 use zbus::blocking::Connection;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
 
-use crate::atspi::{NodeInfo, ObjRef, Source, press_action_index};
+use crate::atspi::{MAX_NODES, NodeInfo, ObjRef, Source, press_action_index};
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -23,6 +24,9 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const ACTION: &str = "org.a11y.atspi.Action";
+const APPLICATION: &str = "org.a11y.atspi.Application";
+const CACHE: &str = "org.a11y.atspi.Cache";
+const CACHE_PATH: &str = "/org/a11y/atspi/cache";
 const DOCUMENT: &str = "org.a11y.atspi.Document";
 /// ATSPI_COORD_TYPE_SCREEN.
 const COORD_SCREEN: u32 = 0;
@@ -64,9 +68,58 @@ fn e<E: std::fmt::Display>(err: E) -> String {
     format!("at-spi: {err}")
 }
 
+/// An object as D-Bus sends it: connection and path.
+type Address = (String, OwnedObjectPath);
+
+/// One entry of `Cache.GetItems`: object, application, parent, index in the
+/// parent, number of children, interfaces, name, role, description, states.
+type Item = (
+    Address,
+    Address,
+    Address,
+    i32,
+    i32,
+    Vec<String>,
+    String,
+    u32,
+    String,
+    Vec<u32>,
+);
+
+/// What one walk read ahead: a node, and its children when all are known.
+type Ahead = HashMap<ObjRef, (NodeInfo, Option<Vec<ObjRef>>)>;
+
 pub struct DbusSource {
     conn: Connection,
     coords: u32,
+    /// Filled by `walking`, emptied by `walked`.
+    ahead: Ahead,
+    /// Connections already asked whether they are GTK 4.
+    gtk4: HashMap<String, bool>,
+}
+
+/// Each parent's children in order, for the parents whose every child is
+/// listed. GTK 4 lists an object only once something asked for it, so a
+/// parent can say it has more than the list shows: that one is asked itself.
+fn known_children(items: &[Item]) -> HashMap<String, Vec<ObjRef>> {
+    let mut rows: HashMap<&str, Vec<(i32, &Address)>> = HashMap::new();
+    for i in items {
+        rows.entry(i.2.1.as_str()).or_default().push((i.3, &i.0));
+    }
+    let mut out = HashMap::new();
+    for i in items {
+        let mut row = rows.remove(i.0.1.as_str()).unwrap_or_default();
+        row.sort_by_key(|(index, _)| *index);
+        let whole = usize::try_from(i.4) == Ok(row.len()) && row.iter().zip(0..).all(|((index, _), n)| *index == n);
+        if whole {
+            let kids = row.into_iter().map(|(_, (bus, path))| ObjRef {
+                bus: bus.clone(),
+                path: path.as_str().to_string(),
+            });
+            out.insert(i.0.1.as_str().to_string(), kids.collect());
+        }
+    }
+    out
 }
 
 impl DbusSource {
@@ -105,6 +158,8 @@ impl DbusSource {
         Ok(DbusSource {
             conn,
             coords: COORD_SCREEN,
+            ahead: HashMap::new(),
+            gtk4: HashMap::new(),
         })
     }
 
@@ -206,6 +261,69 @@ impl DbusSource {
             .collect())
     }
 
+    /// GTK 4 answers `Cache.GetItems` from its live tree. Others keep a cache
+    /// of their own that can be behind (GTK 3) or leave objects out, so only
+    /// GTK 4 is read this way.
+    fn is_gtk4(&mut self, app: &ObjRef) -> bool {
+        if let Some(known) = self.gtk4.get(&app.bus) {
+            return *known;
+        }
+        let text = |name| {
+            self.prop::<String>(&app.bus, &app.path, APPLICATION, name)
+                .unwrap_or_default()
+        };
+        let yes = text("ToolkitName").eq_ignore_ascii_case("gtk") && text("Version").starts_with("4.");
+        self.gtk4.insert(app.bus.clone(), yes);
+        yes
+    }
+
+    /// The whole application in three rounds instead of one per row.
+    fn read_ahead(&self, app: &ObjRef) -> Result<Ahead, String> {
+        let mut items: Vec<Item> = self.call(&app.bus, CACHE_PATH, CACHE, "GetItems", &())?;
+        items.retain(|i| i.0.0 == app.bus);
+        if items.len() > MAX_NODES {
+            return Err("at-spi: too many objects to read ahead".into());
+        }
+        let objs: Vec<ObjRef> = items
+            .iter()
+            .map(|i| ObjRef {
+                bus: i.0.0.clone(),
+                path: i.0.1.as_str().to_string(),
+            })
+            .collect();
+        // Not in the list: the role's name and the place on screen.
+        let more = self.batch(&objs, |o| async move {
+            let (mut role_name, mut extents) = (Err(String::new()), None);
+            let calls: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = vec![
+                Box::pin(async { role_name = self.ask::<_, String>(o, ACCESSIBLE, "GetRoleName", &()).await }),
+                Box::pin(async { extents = self.ask(o, COMPONENT, "GetExtents", &(self.coords,)).await.ok() }),
+            ];
+            all(calls).await;
+            (role_name, extents)
+        });
+        let mut kids = known_children(&items);
+        let mut out = HashMap::new();
+        for ((o, i), (role_name, extents)) in objs.into_iter().zip(items).zip(more) {
+            // Gone meanwhile: the walk asks it again and leaves it out.
+            let Ok(role_name) = role_name else { continue };
+            let component = i.5.iter().any(|name| name == COMPONENT);
+            let info = NodeInfo {
+                role: i.7,
+                role_name,
+                name: i.6,
+                description: i.8,
+                states: i.9,
+                extents: extents
+                    .filter(|_| component)
+                    .map(|(x, y, w, h): (i32, i32, i32, i32)| [x, y, w, h]),
+                interfaces: i.5,
+            };
+            let children = kids.remove(&o.path);
+            out.insert(o, (info, children));
+        }
+        Ok(out)
+    }
+
     fn prop<T>(&self, dest: &str, path: &str, iface: &str, name: &str) -> Result<T, String>
     where
         T: TryFrom<OwnedValue>,
@@ -264,11 +382,35 @@ impl Source for DbusSource {
     }
 
     fn infos(&mut self, objs: &[ObjRef]) -> Vec<Result<NodeInfo, String>> {
-        self.batch(objs, |o| self.read_info(o))
+        let this = &*self;
+        this.batch(objs, |o| async move {
+            match this.ahead.get(o) {
+                Some((info, _)) => Ok(info.clone()),
+                None => this.read_info(o).await,
+            }
+        })
     }
 
     fn childrens(&mut self, objs: &[ObjRef]) -> Vec<Result<Vec<ObjRef>, String>> {
-        self.batch(objs, |o| self.read_children(o))
+        let this = &*self;
+        this.batch(objs, |o| async move {
+            match this.ahead.get(o) {
+                Some((_, Some(children))) => Ok(children.clone()),
+                _ => this.read_children(o).await,
+            }
+        })
+    }
+
+    fn walking(&mut self, app: &ObjRef) {
+        self.ahead = if self.is_gtk4(app) {
+            self.read_ahead(app).unwrap_or_default() // the walk asks each object itself
+        } else {
+            HashMap::new()
+        };
+    }
+
+    fn walked(&mut self) {
+        self.ahead = HashMap::new();
     }
 
     fn states(&mut self, o: &ObjRef) -> Result<Vec<u32>, String> {
@@ -332,5 +474,47 @@ impl Source for DbusSource {
         } else {
             Err("bad_command: the field refused the text".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(path: &str, parent: &str, index: i32, children: i32) -> Item {
+        let o = |p: &str| (":1.5".to_string(), OwnedObjectPath::try_from(p).unwrap());
+        (
+            o(path),
+            o("/app"),
+            o(parent),
+            index,
+            children,
+            vec![],
+            String::new(),
+            0,
+            String::new(),
+            vec![],
+        )
+    }
+
+    #[test]
+    fn children_are_known_only_when_every_one_is_listed() {
+        let items = [
+            item("/app", "/desktop", 0, 1),
+            item("/w", "/app", 0, 2),
+            item("/b", "/w", 1, 0),
+            item("/a", "/w", 0, 3),   // two of its children were never asked for
+            item("/a/x", "/a", 2, 1), // its child has another index than 0
+            item("/a/x/y", "/a/x", 1, 0),
+        ];
+        let known = known_children(&items);
+        let paths = |p: &str| {
+            known
+                .get(p)
+                .map(|k| k.iter().map(|o| o.path.as_str()).collect::<Vec<_>>())
+        };
+        assert_eq!(paths("/w"), Some(vec!["/a", "/b"]));
+        assert_eq!(paths("/b"), Some(vec![]));
+        assert_eq!((paths("/a"), paths("/a/x")), (None, None));
     }
 }

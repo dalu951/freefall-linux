@@ -182,6 +182,11 @@ pub trait Source {
     fn childrens(&mut self, objs: &[ObjRef]) -> Vec<Result<Vec<ObjRef>, String>> {
         objs.iter().map(|o| self.children(o)).collect()
     }
+    /// A walk of `app` starts: read what can be had in one go. `info` and
+    /// `children` may answer from it until `walked`.
+    fn walking(&mut self, _app: &ObjRef) {}
+    /// The walk is over: from here on every answer is a fresh one.
+    fn walked(&mut self) {}
     /// The state set alone (`NodeInfo::states`).
     fn states(&mut self, obj: &ObjRef) -> Result<Vec<u32>, String> {
         self.info(obj).map(|i| i.states)
@@ -455,9 +460,11 @@ pub fn read_tree(
     };
     let mut roots = Vec::new();
     for app in &apps {
+        w.src.walking(app);
         for a in w.row(std::slice::from_ref(app), 0) {
             roots.push(to_ax(&a, target));
         }
+        w.src.walked();
     }
     Ok((roots, w.listed))
 }

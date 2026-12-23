@@ -97,4 +97,7 @@ sleep 0.5
 export FREEFALL_LINUX_E2E=1
 export FREEFALL_FIXTURE_STATUS="$SCRATCH/target.json"
 export FREEFALL_OTHER_STATUS="$SCRATCH/other.json"
-cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --test xvfb_e2e -- --nocapture
+# One thread: the tests share the two windows, and in name order. xvfb_end_to_end
+# focuses the target, which brings it in front of the other window; xvfb_drive
+# needs the other one on top and failed whenever it came second.
+cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --test xvfb_e2e -- --nocapture --test-threads=1

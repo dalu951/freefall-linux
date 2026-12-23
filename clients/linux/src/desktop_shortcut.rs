@@ -36,8 +36,11 @@ pub fn cosmic_custom_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBu
 
 /// Does the file already run a Freefall stop?
 pub fn has_stop(text: &str) -> bool {
-    text.lines()
-        .any(|l| l.contains("Spawn(") && l.contains("freefall") && l.contains("--stop"))
+    // Our own entry by its description too: the program may have any name.
+    text.contains("description: Some(\"Freefall: stop\")")
+        || text
+            .lines()
+            .any(|l| l.contains("Spawn(") && l.to_lowercase().contains("freefall") && l.contains("--stop"))
 }
 
 /// Is Ctrl+Alt+Escape already taken by another entry?
@@ -129,6 +132,10 @@ mod tests {
         assert!(out.trim_end().ends_with('}'));
         assert!(has_stop(&out));
         assert_eq!(with_stop(&out, "/x").unwrap(), None, "a second call changes nothing");
+        for exe in ["/home/me/Freefall.AppImage", "/home/me/ff"] {
+            let out = with_stop(DANIEL, exe).unwrap().unwrap();
+            assert_eq!(with_stop(&out, exe).unwrap(), None, "{exe}");
+        }
     }
 
     #[test]

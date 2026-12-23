@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
+import threading
 from typing import Any, AsyncIterator
 
 import httpx
@@ -45,16 +47,32 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+_ssl_contexts: dict[bool, ssl.SSLContext] = {}
+_ssl_lock = threading.Lock()
+
+
+def ssl_context(trust_env: bool) -> ssl.SSLContext:
+    """httpx's default TLS settings, read once per process: loading the
+    certificates takes up to half a second on a busy computer, and each
+    client would load them again."""
+    with _ssl_lock:
+        if trust_env not in _ssl_contexts:
+            _ssl_contexts[trust_env] = httpx.create_ssl_context(trust_env=trust_env)
+        return _ssl_contexts[trust_env]
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
+        trust_env = not _is_loopback(httpx.URL(base_url).host)
         c = httpx.AsyncClient(
             timeout=timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
+            trust_env=trust_env,
+            verify=ssl_context(trust_env),
         )
         _clients[base_url] = (loop, c)
     else:

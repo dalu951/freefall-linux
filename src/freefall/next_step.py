@@ -24,6 +24,7 @@ Typed text is never logged: a `type` line becomes `type into "<field>"`.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import queue
@@ -38,6 +39,7 @@ from typing import Any
 
 LAYA_REPO = "convaiinnovations/laya"
 LAYA_REVISION = "ed6524f5ce8961e6b8dbd25004fa9b8ac8e80ec5"
+PR_SET_PDEATHSIG = 1  # linux/prctl.h
 MARK = "<start_of_turn>"
 MAX_LEN = 1280
 MAX_NAME = 48
@@ -354,6 +356,11 @@ class ShadowProcess:
 
 def _serve(checkpoint: str, log_path: str, device: str) -> None:
     """The process of a ShadowProcess: one turn per line of stdin."""
+    if sys.platform == "linux":
+        # The kernel ends this process with the thread that started it (`_feed`,
+        # which lasts as long as the brain). On a busy computer the thread below
+        # took up to 16 s to notice, at this priority and while Python imports.
+        ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is for the parent; stdin ends with it
     if hasattr(os, "nice"):
         os.nice(19)

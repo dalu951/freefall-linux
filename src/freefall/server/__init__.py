@@ -18,6 +18,8 @@ import secrets
 import struct
 import sys
 import tempfile
+import threading
+from contextlib import suppress
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -291,8 +293,26 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+def get_ready(cfg):
+    """Load what the first request needs, before it comes: the adapters'
+    modules and the TLS certificates. Nothing is sent."""
+    import anyio._backends._asyncio  # noqa: F401  (httpx loads it with the first request)
+
+    from ..decide import get_decider
+    from ..providers import get_provider
+    from ..providers._http import ssl_context
+
+    for make, name in ((get_provider, cfg.provider), (get_decider, cfg.decider)):
+        with suppress(Exception):  # a missing key, say: the first request reports it
+            make(name, cfg)
+    for trust_env in (True, False):
+        with suppress(Exception):
+            ssl_context(trust_env)
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
+    threading.Thread(target=get_ready, args=(cfg,), name="get-ready", daemon=True).start()
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":

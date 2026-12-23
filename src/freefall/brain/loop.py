@@ -3776,7 +3776,7 @@ class Brain:
             try:
                 if result.verified_p is None and not proven and self._macro == lines:
                     pass  # a playback that finished on its own is no new evidence
-                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said)):
+                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven):
                     self._log("macro_learned", lines=len(lines))
             except OSError as exc:
                 self.print(f"macro not written: {exc}")

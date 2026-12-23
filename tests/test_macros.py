@@ -245,3 +245,12 @@ def test_an_interrupt_ends_the_playback(tmp_path):
     m.learn("add it up", "s", STEPS)
     _, calls, ran = play_open(m, DONE, [button("7")], after_open=lambda b: b.interrupt("user input"))
     assert calls == 1 and ran == STEPS[:1]
+
+
+def test_a_result_the_model_predicted_is_trusted_after_one_run(tmp_path):
+    m = Macros(tmp_path / "m.jsonl")
+    before, now = frozenset({"0"}), frozenset({"19"})
+    m.learn("add", "s", ['press "="'], now - before)
+    assert not m.finished("add", "s", before, now)
+    m.learn("sum", "s", ['press "="'], now - before, proven=True)
+    assert m.finished("sum", "s", before, now) and not m.finished("sum", "s", before, frozenset({"20"}))

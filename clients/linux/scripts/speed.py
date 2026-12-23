@@ -13,7 +13,8 @@ the models that file names, so a hosted one costs what it costs.
 
 Each task is checked against what the keypad shows at the end: a fast wrong
 answer counts as wrong. "new" tasks are sums nobody asked for before; "known"
-ones repeat one sum, which the brain learns and then plays back.
+ones are two sums asked in turn, which the brain learned and plays back;
+"again" is the last one once more, its result still on screen.
 
 Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --toolkit gtk3, or qt6 with PyQt6), a Python
 with the brain installed (--python, default: this checkout's .venv) and the
@@ -173,13 +174,14 @@ class Run:
         client = dict(own, HOME=str(home), XDG_CONFIG_HOME=str(home / "c"), XDG_STATE_HOME=str(home / "s"))
         time.sleep(args.warm_s)
 
-        new = sums(args.new + 1)
-        tasks = [("new", t) for t in new[1:]] + [("known", new[0])] * (args.known + 2)
-        learning = 2  # the first two times it is still new to the brain
-        rows: dict[str, list[tuple[float, bool]]] = {"new": [], "learning": [], "known": []}
+        a, b, *new = sums(args.new + 2)
+        tasks = [("new", t) for t in new]
+        if args.known:
+            tasks += [("learning", a), ("learning", b)]
+            tasks += [("known", (a, b)[i % 2]) for i in range(args.known)]
+            tasks += [("again", tasks[-1][1])]
+        rows: dict[str, list[tuple[float, bool]]] = {"new": [], "learning": [], "known": [], "again": []}
         for i, (kind, (task, want)) in enumerate(tasks):
-            if kind == "known" and learning:
-                kind, learning = "learning", learning - 1
             status.write_text("")
             cmd = [args.client, "--brain", url, "--private", APP, "--mode", "background", "--yes", "--text", task]
             before = set(runs.glob("*.jsonl"))

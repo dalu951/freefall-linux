@@ -139,10 +139,19 @@ class Macros:
         result, _ = self.results.get(task_key(task, scope), (frozenset(), 0))
         return bool(result) and now is not None and now == before and result <= now
 
-    def learn(self, task: str, scope: str, lines: list[str], result: Iterable[str] = (), spoken: bool = False) -> bool:
+    def learn(
+        self,
+        task: str,
+        scope: str,
+        lines: list[str],
+        result: Iterable[str] = (),
+        spoken: bool = False,
+        proven: bool = False,
+    ) -> bool:
         """Keep a run the model judged done; False when its lines are not
         portable. result: what appeared on screen during it (`screen_state`);
-        spoken: it also told the user something."""
+        spoken: it also told the user something; proven: the result is what the
+        model had predicted, which counts like TRUSTED_AFTER judged runs."""
         lines = [line.strip() for line in lines if line.strip()]
         if not portable(lines):
             return False
@@ -153,7 +162,7 @@ class Macros:
         if spoken or len(result) > MAX_RESULT:
             result = frozenset()
         old, seen = self.results.get(key, (frozenset(), 0))
-        new = (result, min(seen + 1, TRUSTED_AFTER) if same and result == old else 1)
+        new = (result, TRUSTED_AFTER if proven else min(seen + 1, TRUSTED_AFTER) if same and result == old else 1)
         # Nothing new appeared (the result was still there from the last run):
         # that says nothing against what is known.
         if same and spoken == (key in self.spoken) and (not result or new == (old, seen)):

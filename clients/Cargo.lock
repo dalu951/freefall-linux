@@ -554,6 +554,7 @@ dependencies = [
  "gtk4",
  "jpeg-encoder",
  "pipewire",
+ "rustix",
  "serde",
  "serde_json",
  "wayland-client",

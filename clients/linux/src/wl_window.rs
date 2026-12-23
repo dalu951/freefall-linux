@@ -60,6 +60,15 @@ struct Session {
     stopped: bool,
 }
 
+/// Which of the two sessions an event belongs to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    /// One picture, now.
+    Shot = 0,
+    /// Kept open: its next frame comes when the window is drawn on.
+    Watch = 1,
+}
+
 #[derive(Default)]
 struct State {
     shm: Option<wl_shm::WlShm>,
@@ -67,9 +76,14 @@ struct State {
     sources: Option<source_mgr_v1::ExtForeignToplevelImageCaptureSourceManagerV1>,
     copy: Option<copy_mgr_v1::ExtImageCopyCaptureManagerV1>,
     handles: HashMap<u32, (handle_v1::ExtForeignToplevelHandleV1, Toplevel, bool)>,
-    session: Session,
-    /// Some(true): ready, Some(false): failed.
-    frame: Option<bool>,
+    /// By `Slot`.
+    sessions: [Session; 2],
+    /// By `Slot`. Some(true): ready, Some(false): failed.
+    frames: [Option<bool>; 2],
+    /// By `Slot`: the frame under way shows something drawn since the last one.
+    damaged: [bool; 2],
+    /// Windows came, went or changed their title since the last look.
+    toplevels_changed: bool,
 }
 
 const ARGB8888: u32 = 0;
@@ -132,8 +146,8 @@ impl WindowCapturer {
             return Err("window capture unavailable".into());
         };
         let source = sources.create_source(&handle, &qh, ());
-        self.state.session = Session::default();
-        let session = copy.create_session(&source, copy_mgr_v1::Options::empty(), &qh, ());
+        self.state.sessions[Slot::Shot as usize] = Session::default();
+        let session = copy.create_session(&source, copy_mgr_v1::Options::empty(), &qh, Slot::Shot);
         let result = self.capture_with(&session, &shm, &qh);
         session.destroy();
         source.destroy();
@@ -147,22 +161,46 @@ impl WindowCapturer {
         shm: &wl_shm::WlShm,
         qh: &QueueHandle<State>,
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        while !self.state.session.done && !self.state.session.stopped {
+        let buffer = self.buffer(Slot::Shot, shm, qh)?;
+        let frame = buffer.request(session, Slot::Shot, &mut self.state, qh);
+        let outcome = loop {
+            if let Some(ok) = self.state.frames[Slot::Shot as usize] {
+                break ok;
+            }
+            if self.queue.blocking_dispatch(&mut self.state).is_err() {
+                break false;
+            }
+        };
+        frame.destroy();
+        if !outcome {
+            return Err("the compositor did not capture the window".into());
+        }
+        buffer.read()
+    }
+
+    /// A buffer of the size and format a new session asks for.
+    fn buffer(&mut self, slot: Slot, shm: &wl_shm::WlShm, qh: &QueueHandle<State>) -> Result<Buffer, String> {
+        while !self.state.sessions[slot as usize].done && !self.state.sessions[slot as usize].stopped {
             self.queue
                 .blocking_dispatch(&mut self.state)
                 .map_err(|e| format!("wayland: {e}"))?;
         }
-        if self.state.session.stopped {
+        if self.state.sessions[slot as usize].stopped {
             return Err("the window can no longer be captured".into());
         }
-        let (w, h) = self.state.session.size.ok_or("no buffer size")?;
+        let (w, h) = self.state.sessions[slot as usize].size.ok_or("no buffer size")?;
         let format = [XRGB8888, ARGB8888, XBGR8888, ABGR8888]
             .into_iter()
-            .find(|f| self.state.session.shm_formats.contains(f))
-            .ok_or_else(|| format!("no 32-bit shm format offered: {:x?}", self.state.session.shm_formats))?;
+            .find(|f| self.state.sessions[slot as usize].shm_formats.contains(f))
+            .ok_or_else(|| {
+                format!(
+                    "no 32-bit shm format offered: {:x?}",
+                    self.state.sessions[slot as usize].shm_formats
+                )
+            })?;
         let stride = w * 4;
         let size = (stride * h) as usize;
-        let mut file = shm_file(size)?;
+        let file = shm_file(size)?;
         let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
         let fmt = match format {
             XRGB8888 => wl_shm::Format::Xrgb8888,
@@ -171,29 +209,181 @@ impl WindowCapturer {
             _ => wl_shm::Format::Abgr8888,
         };
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride as i32, fmt, qh, ());
-        self.state.frame = None;
-        let frame = session.create_frame(qh, ());
-        frame.attach_buffer(&buffer);
-        frame.damage_buffer(0, 0, w as i32, h as i32);
-        frame.capture();
-        let outcome = loop {
-            if let Some(ok) = self.state.frame {
-                break ok;
-            }
-            if self.queue.blocking_dispatch(&mut self.state).is_err() {
-                break false;
-            }
+        Ok(Buffer {
+            size: (w, h),
+            format,
+            file,
+            pool,
+            buffer,
+            filled: Default::default(),
+        })
+    }
+
+    /// Start watching a window for redraws, or None when it cannot be.
+    fn watch(&mut self, identifier: &str) -> Option<Watch> {
+        let qh = self.queue.handle();
+        let handle = self
+            .state
+            .handles
+            .values()
+            .find(|h| h.2 && h.1.identifier == identifier)?
+            .0
+            .clone();
+        let (sources, copy, shm) = (
+            self.state.sources.clone()?,
+            self.state.copy.clone()?,
+            self.state.shm.clone()?,
+        );
+        let source = sources.create_source(&handle, &qh, ());
+        self.state.sessions[Slot::Watch as usize] = Session::default();
+        let session = copy.create_session(&source, copy_mgr_v1::Options::empty(), &qh, Slot::Watch);
+        let Ok(buffer) = self.buffer(Slot::Watch, &shm, &qh) else {
+            session.destroy();
+            source.destroy();
+            return None;
         };
-        frame.destroy();
-        buffer.destroy();
-        pool.destroy();
-        if !outcome {
-            return Err("the compositor did not capture the window".into());
+        let frame = buffer.request(&session, Slot::Watch, &mut self.state, &qh);
+        let watch = Watch {
+            source,
+            session,
+            buffer,
+            frame,
+            asked: std::time::Instant::now(),
+        };
+        // The first frame comes at once: it is what stands there already.
+        while self.state.frames[Slot::Watch as usize].is_none() {
+            self.queue.blocking_dispatch(&mut self.state).ok()?;
         }
-        let mut bgrx = vec![0u8; size];
-        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        file.read_exact(&mut bgrx).map_err(|e| e.to_string())?;
-        Ok((w, h, to_rgb(&bgrx, format)))
+        Some(watch)
+    }
+
+    /// Whether the window was drawn on since the last look. None: this watch
+    /// is over (window gone or resized).
+    fn redrawn(&mut self, watch: &mut Watch) -> Option<bool> {
+        let at = Slot::Watch as usize;
+        let session = &self.state.sessions[at];
+        if session.stopped || session.size != Some(watch.buffer.size) || self.state.frames[at] == Some(false) {
+            return None;
+        }
+        let answered = self.state.frames[at].is_some();
+        Some(answered && std::mem::take(&mut self.state.damaged[at]))
+    }
+
+    /// Ask for the next frame once the last one is here. Returns how long
+    /// there is nothing to ask yet.
+    fn ask(&mut self, watch: &mut Watch, now: bool) -> std::time::Duration {
+        if self.state.frames[Slot::Watch as usize].is_none() {
+            return LOOK_EVERY; // under way: its answer ends the wait
+        }
+        let early = LOOK_EVERY.saturating_sub(watch.asked.elapsed());
+        if now || early.is_zero() {
+            watch.frame.destroy();
+            let qh = self.queue.handle();
+            watch.frame = watch.buffer.request(&watch.session, Slot::Watch, &mut self.state, &qh);
+            watch.asked = std::time::Instant::now();
+            return LOOK_EVERY;
+        }
+        early
+    }
+
+    /// Handle events for at most `timeout`; back early once there were some.
+    fn listen(&mut self, timeout: std::time::Duration) {
+        if self.queue.dispatch_pending(&mut self.state).unwrap_or(0) > 0 {
+            let _ = self.conn.flush();
+            return;
+        }
+        let _ = self.conn.flush();
+        let Some(guard) = self.queue.prepare_read() else {
+            return;
+        };
+        // Rounded up: 0 would turn the last part of a wait into a busy loop.
+        let ms = timeout.as_micros().div_ceil(1000) as u64;
+        let end = rustix::event::Timespec {
+            tv_sec: (ms / 1000) as i64,
+            tv_nsec: (ms % 1000 * 1_000_000) as _,
+        };
+        let ready = {
+            let fd = guard.connection_fd();
+            let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+            rustix::event::poll(&mut fds, Some(&end)).unwrap_or(0) > 0
+        };
+        if ready {
+            let _ = guard.read();
+            let _ = self.queue.dispatch_pending(&mut self.state);
+        }
+    }
+}
+
+/// Shared memory the compositor draws a window into.
+struct Buffer {
+    size: (u32, u32),
+    format: u32,
+    file: std::fs::File,
+    pool: wl_shm_pool::WlShmPool,
+    buffer: wl_buffer::WlBuffer,
+    /// A frame was asked for already.
+    filled: std::cell::Cell<bool>,
+}
+
+impl Buffer {
+    fn request(
+        &self,
+        session: &session_v1::ExtImageCopyCaptureSessionV1,
+        slot: Slot,
+        state: &mut State,
+        qh: &QueueHandle<State>,
+    ) -> frame_v1::ExtImageCopyCaptureFrameV1 {
+        state.frames[slot as usize] = None;
+        state.damaged[slot as usize] = false;
+        let frame = session.create_frame(qh, slot);
+        frame.attach_buffer(&self.buffer);
+        if !self.filled.replace(true) {
+            // Nothing in it yet. Later on this must not be sent: COSMIC then
+            // draws everything again at once instead of waiting for a change.
+            frame.damage_buffer(0, 0, self.size.0 as i32, self.size.1 as i32);
+        }
+        frame.capture();
+        frame
+    }
+
+    fn read(mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        let (w, h) = self.size;
+        let mut bgrx = vec![0u8; (w * h * 4) as usize];
+        self.file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        self.file.read_exact(&mut bgrx).map_err(|e| e.to_string())?;
+        Ok((w, h, to_rgb(&bgrx, self.format)))
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+        self.pool.destroy();
+    }
+}
+
+/// How often a watched window is asked about. The protocol lets a compositor
+/// answer only once something was drawn; COSMIC answers at once either way.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// A capture session kept open for one window. Each frame says which part was
+/// drawn on since the one before: none, or a redraw, also when the picture
+/// ends up the same (the same sum typed again). Its pixels are never looked
+/// at: every picture that is sent comes from a session of its own
+/// (`WindowCapturer::capture`).
+struct Watch {
+    source: source_v1::ExtImageCaptureSourceV1,
+    session: session_v1::ExtImageCopyCaptureSessionV1,
+    buffer: Buffer,
+    frame: frame_v1::ExtImageCopyCaptureFrameV1,
+    asked: std::time::Instant,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.frame.destroy();
+        self.session.destroy();
+        self.source.destroy();
     }
 }
 
@@ -299,6 +489,7 @@ impl Dispatch<handle_v1::ExtForeignToplevelHandleV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         let id = handle.id().protocol_id();
+        state.toplevels_changed = true;
         if let handle_v1::Event::Closed = event {
             state.handles.remove(&id);
             handle.destroy();
@@ -317,43 +508,46 @@ impl Dispatch<handle_v1::ExtForeignToplevelHandleV1, ()> for State {
     }
 }
 
-impl Dispatch<session_v1::ExtImageCopyCaptureSessionV1, ()> for State {
+impl Dispatch<session_v1::ExtImageCopyCaptureSessionV1, Slot> for State {
     fn event(
         state: &mut Self,
         _: &session_v1::ExtImageCopyCaptureSessionV1,
         event: session_v1::Event,
-        _: &(),
+        slot: &Slot,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            session_v1::Event::BufferSize { width, height } => state.session.size = Some((width, height)),
+            session_v1::Event::BufferSize { width, height } => {
+                state.sessions[*slot as usize].size = Some((width, height))
+            }
             session_v1::Event::ShmFormat { format } => {
                 let f = match format {
                     WEnum::Value(f) => f as u32,
                     WEnum::Unknown(u) => u,
                 };
-                state.session.shm_formats.push(f);
+                state.sessions[*slot as usize].shm_formats.push(f);
             }
-            session_v1::Event::Done => state.session.done = true,
-            session_v1::Event::Stopped => state.session.stopped = true,
+            session_v1::Event::Done => state.sessions[*slot as usize].done = true,
+            session_v1::Event::Stopped => state.sessions[*slot as usize].stopped = true,
             _ => {}
         }
     }
 }
 
-impl Dispatch<frame_v1::ExtImageCopyCaptureFrameV1, ()> for State {
+impl Dispatch<frame_v1::ExtImageCopyCaptureFrameV1, Slot> for State {
     fn event(
         state: &mut Self,
         _: &frame_v1::ExtImageCopyCaptureFrameV1,
         event: frame_v1::Event,
-        _: &(),
+        slot: &Slot,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            frame_v1::Event::Ready => state.frame = Some(true),
-            frame_v1::Event::Failed { .. } => state.frame = Some(false),
+            frame_v1::Event::Damage { .. } => state.damaged[*slot as usize] = true,
+            frame_v1::Event::Ready => state.frames[*slot as usize] = Some(true),
+            frame_v1::Event::Failed { .. } => state.frames[*slot as usize] = Some(false),
             _ => {}
         }
     }
@@ -380,11 +574,13 @@ pub struct WindowCapture {
     /// The target process's own window titles (AT-SPI), read on every grab.
     titles: std::cell::RefCell<Box<dyn FnMut() -> Vec<String>>>,
     size: std::cell::Cell<Option<(u32, u32)>>,
-    /// (frames that differed so far, hash of the last pixels)
-    seen: std::cell::Cell<(u64, u64)>,
+    /// The window's id and its watch, once somebody asked for redraws.
+    watch: std::cell::RefCell<Option<(String, Watch)>>,
+    /// How often the window was seen redrawn.
+    redrawn: std::cell::Cell<u64>,
 }
 
-/// How often `wait_frame` looks at the window.
+/// How often `wait_frame` tries again to find the window it cannot watch.
 const POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl WindowCapture {
@@ -394,7 +590,8 @@ impl WindowCapture {
             target,
             titles: std::cell::RefCell::new(titles),
             size: std::cell::Cell::new(None),
-            seen: std::cell::Cell::new((0, 0)),
+            watch: std::cell::RefCell::new(None),
+            redrawn: std::cell::Cell::new(0),
         };
         // Learn the window's size now: the session maps element positions
         // with the display bounds it reads before the first grab.
@@ -402,27 +599,59 @@ impl WindowCapture {
         c
     }
 
-    fn grab_rgb(&self) -> Result<(u32, u32, Vec<u8>), String> {
+    /// The id of the target's one window.
+    fn window(&self) -> Result<String, String> {
         let titles = (self.titles.borrow_mut())();
-        let mut wl = self.wl.borrow_mut();
-        let tops = wl.toplevels();
-        let id = pick(&tops, &titles)
+        let tops = self.wl.borrow_mut().toplevels();
+        pick(&tops, &titles)
             .map(|t| t.identifier.clone())
-            .ok_or("no_target_window: no single window of the app to capture")?;
-        let (w, h, rgb) = wl.capture(&id)?;
+            .ok_or("no_target_window: no single window of the app to capture".into())
+    }
+
+    fn grab_rgb(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        let id = self.window()?;
+        let (w, h, rgb) = self.wl.borrow_mut().capture(&id)?;
         self.size.set(Some((w, h)));
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (w, h).hash(&mut hasher);
-            rgb.hash(&mut hasher);
-            hasher.finish()
-        };
-        let (serial, last) = self.seen.get();
-        if hash != last {
-            self.seen.set((serial + 1, hash));
-        }
         Ok((w, h, rgb))
+    }
+
+    /// Take in what the compositor says for at most `timeout`, and count a
+    /// redraw. `now`: ask at once, not only every `LOOK_EVERY`. False: the
+    /// window cannot be watched right now.
+    fn look(&self, timeout: std::time::Duration, now: bool) -> bool {
+        let mut watch = self.watch.borrow_mut();
+        {
+            let mut wl = self.wl.borrow_mut();
+            let timeout = watch.as_mut().map_or(timeout, |(_, w)| timeout.min(wl.ask(w, now)));
+            wl.listen(timeout);
+        }
+        // Another window may be the app's only one now.
+        if std::mem::take(&mut self.wl.borrow_mut().state.toplevels_changed) || watch.is_none() {
+            let id = self.window().ok();
+            if watch.as_ref().map(|w| &w.0) != id.as_ref() {
+                *watch = None;
+            }
+            if watch.is_none() {
+                *watch = id.and_then(|id| self.wl.borrow_mut().watch(&id).map(|w| (id, w)));
+                self.wl.borrow_mut().state.toplevels_changed = false;
+                if watch.is_some() {
+                    // Not watched before: whatever it shows is new.
+                    self.redrawn.set(self.redrawn.get() + 1);
+                }
+                return watch.is_some();
+            }
+        }
+        let Some((_, w)) = watch.as_mut() else { return false };
+        match self.wl.borrow_mut().redrawn(w) {
+            Some(false) => {}
+            Some(true) => self.redrawn.set(self.redrawn.get() + 1),
+            None => {
+                // Resized or gone: the next look starts over.
+                *watch = None;
+                self.redrawn.set(self.redrawn.get() + 1);
+            }
+        }
+        true
     }
 }
 
@@ -453,27 +682,44 @@ impl Capture for WindowCapture {
     }
 
     fn frame_serial(&self) -> Option<u64> {
-        Some(self.seen.get().0)
+        // What was drawn before now must not count as a reaction later, and
+        // what is drawn from now on must: the answer to a question asked now
+        // tells them apart. A compositor that only answers a redraw stays
+        // silent, then nothing was drawn.
+        let begun = std::time::Instant::now();
+        loop {
+            let left = LOOK_EVERY.saturating_sub(begun.elapsed());
+            if left.is_zero() || !self.look(left, true) {
+                break;
+            }
+            let answered = self.wl.borrow().state.frames[Slot::Watch as usize].is_some();
+            let new = self.watch.borrow().as_ref().is_some_and(|(_, w)| w.asked >= begun);
+            if answered && new {
+                break;
+            }
+        }
+        Some(self.redrawn.get())
     }
 
     fn wait_frame(&self, after: u64, timeout: std::time::Duration) -> Option<u64> {
         let end = std::time::Instant::now() + timeout;
         loop {
-            if self.grab_rgb().is_ok() && self.seen.get().0 > after {
-                return Some(self.seen.get().0);
+            if self.redrawn.get() > after {
+                return Some(self.redrawn.get());
             }
             let left = end.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
+            if !self.look(left, false) {
+                std::thread::sleep(POLL.min(left));
+            }
+            if left.is_zero() && self.redrawn.get() <= after {
                 return None;
             }
-            std::thread::sleep(POLL.min(left));
         }
     }
 
     fn redraws(&self) -> Option<u64> {
-        // Counted by looking; a failed look counts nothing.
-        let _ = self.grab_rgb();
-        self.frame_serial()
+        self.look(std::time::Duration::ZERO, false);
+        Some(self.redrawn.get())
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {

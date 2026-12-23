@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 pub const FIRST_CHANGE: Duration = Duration::from_millis(1500);
 /// No new frame for this long: the screen has settled.
 pub const QUIET: Duration = Duration::from_millis(120);
+/// The same outside Drive mode. The brain plans on the element table there,
+/// which an animation does not change, and what comes later is looked for and
+/// sent as well (`session::LATE_LOOK`).
+pub const QUIET_ELEMENTS: Duration = Duration::from_millis(50);
 /// The longest the settle phase runs after the first change (animations).
 pub const SETTLE_CAP: Duration = Duration::from_millis(800);
 /// Backends without frame notifications capture this long after an action.

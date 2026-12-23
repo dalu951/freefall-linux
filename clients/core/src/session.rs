@@ -28,6 +28,8 @@ const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
 /// How long a wait after an action goes without looking for the brain's next
 /// commands and the user's input.
 const LISTEN_SLICE: Duration = Duration::from_millis(10);
+/// How long before a late press does its work the client starts to look for it.
+const LATE_PRESS_AHEAD: Duration = Duration::from_millis(30);
 
 /// Private mode sends a window only once its app has repainted it, which the
 /// first look at the window asks for. An app does that within a frame or two,
@@ -858,13 +860,27 @@ impl<T: Transport> Client<T> {
         let late = !pending.is_zero();
         let mut serial_before = serial_before;
         if late {
-            self.listen(&mut ended, None, pending.saturating_sub(LISTEN_SLICE));
+            // Early enough that the change itself is never taken for something
+            // that was there before: then the wait for it ran out (1.5 s).
+            let ahead = if serial_before.is_some() {
+                LATE_PRESS_AHEAD
+            } else {
+                LISTEN_SLICE
+            };
+            self.listen(&mut ended, None, pending.saturating_sub(ahead));
             serial_before = serial_before.and_then(|_| self.b.capture.frame_serial());
         }
         let outcome = match serial_before {
             Some(start) => settle::settle(
                 start,
-                Timing::default(),
+                Timing {
+                    quiet: if self.cfg.mode == Mode::Drive {
+                        settle::QUIET
+                    } else {
+                        settle::QUIET_ELEMENTS
+                    },
+                    ..Timing::default()
+                },
                 |a, t| self.listen(&mut ended, Some(a), t),
                 Instant::now,
             ),

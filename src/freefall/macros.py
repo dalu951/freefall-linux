@@ -111,6 +111,9 @@ def _asks(v, lines: list[str]) -> dict[int, str] | None:
     return out if all(0 <= i < len(lines) for i in out) else None
 
 
+_QUESTIONS: dict[Path, dict[str, list[str]]] = {}
+
+
 class Macros:
     def __init__(self, path: Path):
         self.path = path
@@ -122,6 +125,10 @@ class Macros:
         # all of it: the model must still speak.
         self.spoken: set[str] = set()
         self.asks: dict[str, dict[int, str]] = {}  # the dialog each line answered (`ask_key`)
+        # What the risk check was asked about those lines, in its words. They
+        # quote the dialog, so they stay in memory and are never written; the
+        # next task opens the file anew, so they are kept by its path.
+        self.questions = _QUESTIONS.setdefault(path, {})
         try:
             with path.open(encoding="utf-8") as f:
                 for line in f:

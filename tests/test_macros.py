@@ -363,3 +363,35 @@ def test_a_risky_answer_asked_ahead_still_asks_the_user(tmp_path):
 
     same, calls, other, after = asyncio.run(go())
     assert same.action == other.action == "confirm" and (calls, after) == (1, 2)
+
+
+def test_a_learned_dialog_is_checked_before_it_opens(tmp_path):
+    path, apps, risks = tmp_path / "macros.jsonl", [], []
+
+    class Decider(FakeDecider):
+        async def decide(self, questions, *, text="", **kw):
+            if questions[0].name == "risk":
+                risks.append((len(apps), len(apps[-1].ran), "in dialog" in text))
+            return await super().decide(questions, text=text, **kw)
+
+    for _ in range(2):
+        decider = Decider({"risk": 0, "step_done": 0.95})
+        brain, _, _, _ = make(['press "="\n', 'press "OK"\n', 'done "ok"\n'], decider, dry_run=False)
+        brain.macros, brain.macro_scope = Macros(path), "s"  # as the server does for each task
+        apps.append(Asks(brain))
+        asyncio.run(brain.run("add it up"))
+        assert apps[-1].ran == ['press "="', 'press "OK"']
+    # Once per run: with the dialog open the first time, before any press the second.
+    assert risks == [(1, 1, True), (2, 0, True)]
+    assert ASK not in path.read_text()
+
+
+def test_a_try_that_went_wrong_is_not_learned(tmp_path):
+    brain, _, _, _ = make("", dry_run=False)
+    brain.task, brain._detours = "add 8 and 5", [(1, 5)]
+    names = ["Calc", "8", "+", "5", "=", "C", "8", "+", "5", "="]
+    ran = [(i, f'press "{n}"') for i, n in enumerate(names)]
+    assert [i for i, _ in brain._without_detours(ran, 5)] == [0, 5, 6, 7, 8, 9]
+    assert brain._without_detours(ran, 6 + 1) == ran  # the last turn did not do all of it
+    brain.task = "add them"
+    assert brain._without_detours(ran, 5) == ran

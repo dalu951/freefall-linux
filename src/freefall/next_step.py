@@ -199,7 +199,12 @@ class Guesser:
             / "multilingual"
         )
         self.tok = AutoTokenizer.from_pretrained(d / "tokenizer")
-        enc = ModernBertModel(ModernBertConfig(**json.loads((d / "encoder" / "config.json").read_text())))
+
+        class Blank(ModernBertModel):
+            def init_weights(self):
+                """No random start values: the checkpoint replaces every weight."""
+
+        enc = Blank(ModernBertConfig(**json.loads((d / "encoder" / "config.json").read_text())))
         h = enc.config.hidden_size
 
         class Ranker(nn.Module):
@@ -209,7 +214,7 @@ class Guesser:
                 self.head = nn.Sequential(nn.Linear(2 * h, h), nn.GELU(), nn.Linear(h, 1))
 
         m = Ranker()
-        state = torch.load(self.checkpoint, map_location="cpu", weights_only=True)
+        state = torch.load(self.checkpoint, map_location="cpu", weights_only=True, mmap=True)
         m.load_state_dict(state)
         self.model = m.to(self.device).eval()
         if self.device == "cpu":
@@ -336,6 +341,8 @@ class ShadowProcess:
                 [sys.executable, "-P", "-m", "freefall.next_step", *self.args],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
+                # One thread loads fastest on a busy computer; `load` sets how many score.
+                env={**os.environ, "OMP_NUM_THREADS": "1"},
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             while True:
@@ -350,9 +357,17 @@ def _serve(checkpoint: str, log_path: str, device: str) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is for the parent; stdin ends with it
     if hasattr(os, "nice"):
         os.nice(19)
+    turns: queue.SimpleQueue[bytes] = queue.SimpleQueue()
+
+    def read() -> None:
+        for line in sys.stdin.buffer:
+            turns.put(line)
+        os._exit(0)  # the parent is gone: end at once, also in the middle of loading
+
+    threading.Thread(target=read, name="stdin", daemon=True).start()
     shadow = Shadow(checkpoint, log_path, device)
-    for line in sys.stdin.buffer:
-        shadow.observe(**json.loads(line))
+    while True:
+        shadow.observe(**json.loads(turns.get()))
 
 
 _shared: dict[tuple, ShadowProcess] = {}

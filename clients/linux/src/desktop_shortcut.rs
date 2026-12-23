@@ -132,7 +132,7 @@ mod tests {
         assert!(out.trim_end().ends_with('}'));
         assert!(has_stop(&out));
         assert_eq!(with_stop(&out, "/x").unwrap(), None, "a second call changes nothing");
-        for exe in ["/home/me/Freefall.AppImage", "/home/me/ff"] {
+        for exe in ["/opt/Freefall.AppImage", "/opt/ff"] {
             let out = with_stop(DANIEL, exe).unwrap().unwrap();
             assert_eq!(with_stop(&out, exe).unwrap(), None, "{exe}");
         }

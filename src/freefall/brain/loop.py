@@ -859,6 +859,7 @@ class Brain:
             backend=getattr(self.decider, "name", ""),
             ms=round(ms, 1),
             answers=[{k: v for k, v in a.__dict__.items() if v is not None} for a in answers],
+            server=getattr(getattr(getattr(self.decider, "provider", None), "timing", None), "server", None),
         )
         return answers
 

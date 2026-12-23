@@ -73,7 +73,9 @@ class StandIn(BaseHTTPRequestHandler):
             out = "ok"  # a prompt sent ahead
         elif text.startswith("{"):
             time.sleep(self.judge_s)
-            out = json.dumps({"answers": [self.judge(x) for x in json.loads(text)["questions"]]})
+            asked = json.loads(text).get("questions")
+            # A yes/no question alone is answered with the number itself.
+            out = json.dumps({"answers": [self.judge(x) for x in asked]}) if asked else "0.95"
         else:
             time.sleep(self.plan_s)
             a, b = text.rsplit("add ", 1)[1].split()[0:3:2]

@@ -20,6 +20,9 @@ pub const QUIET: Duration = Duration::from_millis(120);
 pub const SETTLE_CAP: Duration = Duration::from_millis(800);
 /// Backends without frame notifications capture this long after an action.
 pub const FALLBACK_DELAY: Duration = Duration::from_millis(200);
+/// The same after a press that did its work late
+/// (`Accessibility::press_pending`), counted from then.
+pub const LATE_PRESS_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timing {

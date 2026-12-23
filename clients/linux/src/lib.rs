@@ -163,6 +163,8 @@ pub fn quick_command(args: &[String]) -> Option<ipc::IpcCommand> {
 /// nothing (the session plans it instead; this is the second lock).
 pub struct AppLauncher {
     open: OpenFn,
+    /// Finds the program `open` would start; None: cannot tell what runs.
+    desktop: Option<launcher::DesktopLauncher>,
 }
 
 /// Opens an app or folder by name.
@@ -170,13 +172,16 @@ pub type OpenFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 
 impl AppLauncher {
     pub fn new(open: OpenFn) -> AppLauncher {
-        AppLauncher { open }
+        AppLauncher { open, desktop: None }
     }
 
     /// From the XDG directories of this process.
     pub fn desktop() -> Result<AppLauncher, String> {
         let mut l = launcher::DesktopLauncher::from_env()?;
-        Ok(AppLauncher::new(Box::new(move |t| l.open(t))))
+        Ok(AppLauncher {
+            open: Box::new(move |t| l.open(t)),
+            desktop: Some(launcher::DesktopLauncher::from_env()?),
+        })
     }
 }
 
@@ -186,6 +191,14 @@ impl Launcher for AppLauncher {
             return Err("bad_command: dry-run opens nothing".into());
         }
         (self.open)(target)
+    }
+
+    fn is_running_as(&self, target: &str, pid: u32) -> bool {
+        let Some(launcher::Launch::App { argv, .. }) = self.desktop.as_ref().and_then(|d| d.resolve(target).ok())
+        else {
+            return false;
+        };
+        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|raw| launcher::same_program(&argv, &raw))
     }
 }
 

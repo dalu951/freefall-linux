@@ -400,6 +400,7 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        result.client_ms = client_times(observed)
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -429,6 +430,20 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+
+
+def client_times(observed) -> dict | None:
+    """`observed.ms`: how long the client checked the element and acted, for
+    the timing log. Only the known fields; None when it sent none."""
+    ms = observed.get("ms") if isinstance(observed, dict) else None
+    if not isinstance(ms, dict):
+        return None
+    out = {k: ms[k] for k in ("check", "act") if type(ms.get(k)) is int}
+    if ms.get("read") in ("element", "tree"):
+        out["read"] = ms["read"]
+    return out or None
+
+
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 

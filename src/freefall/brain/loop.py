@@ -63,6 +63,7 @@ from ..safety.gate import (
     presses_focus,
 )
 from ..safety.acting import acting
+from ..macros import screen_state
 from ..task_examples import render as render_examples
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -625,6 +626,7 @@ class Brain:
         # Learned runs (macros.Macros): a task that worked before plays back
         # its action lines as the first turn. macro_scope: the app and mode.
         self.macros = macros
+        self._state_before: frozenset[str] | None = None  # screen_state when the task started
         self.macro_scope = ""
         # Experimental shadow guesser of the next line (next_step.Shadow); None = off.
         self.next_step = next_step
@@ -1830,6 +1832,8 @@ class Brain:
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
+            if res.client_ms:
+                timing.extra["client_ms"] = res.client_ms
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
@@ -2114,6 +2118,8 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
+        if turn == 1 and self.macros is not None:
+            self._state_before = screen_state(table)
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -2393,8 +2399,16 @@ class Brain:
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
+            server=getattr(pt, "server", None),
         )
-        if head and head != self._warmed_head and not stopped and getattr(self.provider, "prefix_cache", False):
+        replayed = turn == 1 and bool(self._macro)
+        if (
+            head
+            and head != self._warmed_head
+            and not stopped
+            and not replayed  # it may finish without the model; else the next turn sends the same start itself
+            and getattr(self.provider, "prefix_cache", False)
+        ):
             # Keep this run's prompt start in the server's cache for the next turns.
             self._warming = asyncio.ensure_future(self._warm(prompt, head))
         if self.next_step is not None and self._shadow_turn is not None:
@@ -2998,6 +3012,29 @@ class Brain:
         """Leave the screenshot out (see BrainConfig.text_first)."""
         return bool(self.cfg.text_first and table and len(table) >= 3 and not self.extra_images)
 
+    async def _screen_state(self) -> frozenset[str] | None:
+        """macros.screen_state of the newest frame; None when its element
+        table does not come or the frame may be stale."""
+        frame = self.ring.newest()
+        if self.elements is None or frame is None or self._frames_held_now():
+            return None
+        return screen_state(await self.elements.wait_for(frame.seq, frame.width, frame.height))
+
+    async def _macro_finished(self) -> bool:
+        """The learned steps all ran and show the result the model judged done
+        in earlier runs (Macros.finished): no need to ask it again."""
+        ran = [c for c in self.confirmed if c.endswith(" (ok)")]
+        if (
+            len(ran) != len(self._macro)
+            or len(self.confirmed) != len(ran)
+            or self._refused_turn
+            or self.killswitch.stopped
+            or self.interrupted.is_set()
+            or self._app_check()
+        ):
+            return False
+        return self.macros.finished(self.task, self.macro_scope, self._state_before, await self._screen_state())
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         if self._frames_held_now():
@@ -3164,6 +3201,7 @@ class Brain:
         self._examples_query = task
         self._translating = None
         self._base_table = None
+        self._state_before = None
         self._macro = (
             self.macros.get(task, self.macro_scope)
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
@@ -3221,6 +3259,8 @@ class Brain:
                 # looks first; its own `done` is verified as usual.
                 and not (self._turn_verbs and self._turn_verbs <= {"open", "wait", "say", "note"})
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
+                # A learned task that ends in a reply: the steps are not all of it.
+                and not (self._macro and self.macros.speaks(self.task, self.macro_scope))
                 and not self._retyped  # typing the same text again is not progress (public #1313)
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
@@ -3434,7 +3474,12 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            unchanged = await self._settle()
+            if turn == 1 and self._macro and not unchanged and await self._macro_finished():
+                result.status = "done"
+                result.summary = "Played back the learned steps; the screen shows the same result as before"
+                self._log("macro_done", lines=len(self._macro))
+                break
             if self._after_repeat(changes0, result):
                 break
         if self.interrupted.is_set():
@@ -3470,8 +3515,15 @@ class Brain:
         if self.macros is not None and result.status == "done" and not (self.cfg.guide or self.cfg.dry_run):
             lines = [c.removesuffix(" (ok)") for c in self.confirmed if c.endswith(" (ok)")]
             lines = [line for line in lines if not line.startswith(("done", "say", "note", "task"))]
+            # What appeared during the run. None after an answer (a playback
+            # would not say it) or when the model did not look this time.
+            appeared = frozenset()
+            if self._state_before is not None and not self.said and result.verified_p is not None:
+                appeared = (await self._screen_state() or frozenset()) - self._state_before
             try:
-                if self.macros.learn(task, self.macro_scope, lines):
+                if result.verified_p is None and self._macro == lines:
+                    pass  # a playback that finished on its own is no new evidence
+                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said)):
                     self._log("macro_learned", lines=len(lines))
             except OSError as exc:
                 self.print(f"macro not written: {exc}")

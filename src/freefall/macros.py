@@ -7,14 +7,25 @@ waiting. A line with an element id (#N) or a screen position (X Y) can point
 at something else next time, so a run with one is not kept. Played-back lines
 go through the safety gate like the model's own, and the model still looks
 at the result and finishes the task (done) itself.
+
+Once the model has judged the same result good twice, a playback that shows it
+again finishes without the model. The result is what appeared on screen during
+the run (texts and field values that were not there before), kept as hashes, so
+no app content is stored. Anything missing, extra, or there before the playback
+started, and the model looks as before.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
+
+from .commands import element_name, element_role
+from .elements import STATE_TEXT_ROLES
 
 FILE = "macros.jsonl"
 # Lines a macro may hold (the whole line).
@@ -28,6 +39,10 @@ PORTABLE = re.compile(
 )
 MAX_LINES = 60
 MAX_MACROS = 500
+# Runs with this result the model must have judged done before a playback may
+# finish on its own.
+TRUSTED_AFTER = 2
+MAX_RESULT = 200
 
 
 def task_key(task: str, scope: str) -> str:
@@ -41,10 +56,35 @@ def portable(lines: list[str]) -> bool:
     return 0 < len(lines) <= MAX_LINES and all(PORTABLE.fullmatch(line.strip()) for line in lines)
 
 
+def screen_state(table) -> frozenset[str] | None:
+    """What an element table says (not what it offers to press): each text and
+    each field value, hashed. None (unknown) for no table or one cut at its
+    limit, where a missing entry means nothing."""
+    if table is None or table.truncated:
+        return None
+    out = set()
+    for el in table.elements.values():
+        role, name, value = element_role(el), element_name(el) or "", el.get("value") or ""
+        if value or (name and role in STATE_TEXT_ROLES):
+            out.add(hashlib.sha256(f"{role}\n{name}\n{value}".encode()).hexdigest()[:24])
+    return frozenset(out)
+
+
+def _hashes(v) -> frozenset[str]:
+    ok = isinstance(v, list) and len(v) <= MAX_RESULT and all(isinstance(h, str) for h in v)
+    return frozenset(v) if ok else frozenset()
+
+
 class Macros:
     def __init__(self, path: Path):
         self.path = path
         self.items: dict[str, list[str]] = {}
+        # Per task: what appeared in the last run, and how many runs in a row
+        # the model judged done with exactly that.
+        self.results: dict[str, tuple[frozenset[str], int]] = {}
+        # Tasks whose run also told the user something. The steps alone are not
+        # all of it: the model must still speak.
+        self.spoken: set[str] = set()
         try:
             with path.open(encoding="utf-8") as f:
                 for line in f:
@@ -52,6 +92,10 @@ class Macros:
                         row = json.loads(line)
                         if isinstance(row.get("key"), str) and portable(row.get("lines") or []):
                             self.items[row["key"]] = list(row["lines"])
+                            if row.get("spoken") is True:
+                                self.spoken.add(row["key"])
+                            elif (result := _hashes(row.get("result"))) and type(row.get("seen")) is int:
+                                self.results[row["key"]] = (result, row["seen"])
                     except (ValueError, AttributeError, TypeError):
                         continue
         except OSError:
@@ -64,21 +108,55 @@ class Macros:
     def get(self, task: str, scope: str) -> list[str] | None:
         return self.items.get(task_key(task, scope))
 
-    def learn(self, task: str, scope: str, lines: list[str]) -> bool:
-        """Keep a run that worked; False when its lines are not portable."""
+    def speaks(self, task: str, scope: str) -> bool:
+        return task_key(task, scope) in self.spoken
+
+    def finished(self, task: str, scope: str, before: frozenset[str] | None, now: frozenset[str] | None) -> bool:
+        """A playback shows the result the model judged done TRUSTED_AFTER
+        times: exactly that appeared since it started. Anything else that is
+        new (an error message, say) is for the model to look at."""
+        result, seen = self.results.get(task_key(task, scope), (frozenset(), 0))
+        if not result or seen < TRUSTED_AFTER or before is None or now is None:
+            return False
+        return now - before == result
+
+    def learn(self, task: str, scope: str, lines: list[str], result: Iterable[str] = (), spoken: bool = False) -> bool:
+        """Keep a run the model judged done; False when its lines are not
+        portable. result: what appeared on screen during it (`screen_state`);
+        spoken: it also told the user something."""
         lines = [line.strip() for line in lines if line.strip()]
         if not portable(lines):
             return False
         key = task_key(task, scope)
-        if self.items.get(key) == lines:
+        result = frozenset(result)
+        same = self.items.get(key) == lines
+        spoken = spoken or (same and key in self.spoken)
+        if spoken or len(result) > MAX_RESULT:
+            result = frozenset()
+        old, seen = self.results.get(key, (frozenset(), 0))
+        new = (result, min(seen + 1, TRUSTED_AFTER) if same and result == old else 1)
+        # Nothing new appeared (the result was still there from the last run):
+        # that says nothing against what is known.
+        if same and spoken == (key in self.spoken) and (not result or new == (old, seen)):
             return True
         self.items[key] = lines
+        self.results.pop(key, None)
+        self.spoken.discard(key)
+        if spoken:
+            self.spoken.add(key)
+        if result:
+            self.results[key] = new
         rows = list(self.items.items())[-MAX_MACROS:]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             for k, v in rows:
-                f.write(json.dumps({"key": k, "lines": v}, ensure_ascii=False) + "\n")
+                row = {"key": k, "lines": v}
+                if k in self.spoken:
+                    row["spoken"] = True
+                if k in self.results:
+                    row["result"], row["seen"] = sorted(self.results[k][0]), self.results[k][1]
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
         os.chmod(tmp, 0o600)
         tmp.replace(self.path)
         return True

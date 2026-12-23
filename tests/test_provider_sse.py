@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -59,3 +60,24 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_the_servers_own_times_are_kept(monkeypatch):
+    # llama.cpp and NInfer send them with the last chunk; anything odd is left out.
+    chunk = {
+        "choices": [],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 2},
+        "timings": {"cache_n": 7, "prompt_n": 2, "prompt_ms": 1.5, "predicted_ms": "x", "other": 1},
+    }
+    provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+
+    async def run(body):
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            async for _ in provider.stream([Message("user", "hello")]):
+                pass
+        return provider.timing.server
+
+    assert asyncio.run(run(f"data: {json.dumps(chunk)}\n\n")) == {"cache_n": 7, "prompt_n": 2, "prompt_ms": 1.5}
+    assert asyncio.run(run('data: {"timings": 3}\n\n')) is None

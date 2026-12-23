@@ -27,7 +27,7 @@ from freefall.config import Config
 from freefall.providers import get_provider
 from freefall.providers.fake import DEMO_SCRIPT
 from freefall.server import Hub
-from freefall.server.dispatch import DryRunOnly, WireSink
+from freefall.server.dispatch import DryRunOnly, WireSink, client_times
 from freefall.server.session import HEADER, Session
 
 FAKE_OR_KEY = "sk-or-v1-" + "x" * 24  # synthetic, built at runtime
@@ -361,6 +361,13 @@ def test_scripted_sink_refuses_each_line_outside_dry_run():
     res = asyncio.run(WireSink(s, scripted=True).execute(parse_line("click 640 360"), None))
     assert res.error == "dry_run_only"
     s.tasks.close()
+
+
+def test_only_known_client_times_reach_the_timing_log():
+    ms = {"check": 1, "act": 12, "read": "element", "note": "free text"}
+    assert client_times({"via": "ax", "ms": ms}) == {"check": 1, "act": 12, "read": "element"}
+    assert client_times({"ms": {"check": "1", "act": True, "read": "x"}}) is None
+    assert client_times({"ms": 3}) is None and client_times(None) is None
 
 
 def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):

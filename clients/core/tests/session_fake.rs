@@ -1109,3 +1109,175 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+/// Kinds and data of everything the client sent, until it goes quiet.
+fn sent(brain: &mut Brain) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    while !brain_quiet(brain, &mut out) {}
+    out
+}
+
+fn brain_quiet(brain: &mut Brain, out: &mut Vec<(String, Value)>) -> bool {
+    match brain.0.recv(Duration::from_millis(20)).unwrap() {
+        None => true,
+        Some(Incoming::Text(t)) => {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            out.push((v["type"].as_str().unwrap().to_string(), v["data"].clone()));
+            false
+        }
+        Some(_) => false,
+    }
+}
+
+fn frames(sent: &[(String, Value)]) -> usize {
+    sent.iter().filter(|(k, _)| k == ev::FRAME_META).count()
+}
+
+fn pump_all(c: &mut Client<MemTransport>) {
+    while c.pump(Duration::from_millis(5)).unwrap().is_some() {}
+}
+
+#[test]
+fn an_action_followed_by_done_still_sends_its_settled_frame() {
+    // `done` arrived while the client waited for the next line: the frame of
+    // the click before it was lost, and the brain sat out its timeout.
+    let click = json!({"cmds": [{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]});
+    for after in [
+        json!({"cmds": [{"cmd_id": "c2", "line": "done \"ok\"", "frame_seq": 1, "mode": "background"}]}),
+        // A refused line acts on nothing either: no such element table.
+        json!({"cmds": [{"cmd_id": "c2", "line": "press #1", "frame_seq": 1, "mode": "background",
+            "element": {"table": "old", "n": 1}}]}),
+    ] {
+        let (mut c, mut brain, _h) = session(Mode::Background, true);
+        assert!(c.capture_once().unwrap());
+        sent(&mut brain);
+        brain.say(ev::COMMANDS, click.clone());
+        brain.say(ev::COMMANDS, after);
+        pump_all(&mut c);
+        let s = sent(&mut brain);
+        assert_eq!(frames(&s), 1, "one frame for both batches: {s:?}");
+        let last = s.iter().rposition(|(k, _)| k == ev::COMMAND_RESULTS).unwrap();
+        let frame = s.iter().position(|(k, _)| k == ev::FRAME_META).unwrap();
+        assert!(last < frame, "the frame comes after the last line");
+        // Nothing is owed any more: a later `say` captures nothing.
+        brain.say(
+            ev::COMMANDS,
+            json!({"cmds": [{"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "background"}]}),
+        );
+        pump_all(&mut c);
+        assert_eq!(frames(&sent(&mut brain)), 0);
+    }
+}
+
+#[test]
+fn listening_for_the_next_line_adds_nothing_to_the_settle_time() {
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    sent(&mut brain);
+    brain.say(
+        ev::COMMANDS,
+        json!({"cmds": [{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]}),
+    );
+    let start = Instant::now();
+    c.pump(T).unwrap();
+    let took = start.elapsed();
+    assert_eq!(frames(&sent(&mut brain)), 1);
+    // The fake capture has no frame clock: the fixed fallback, 200 ms, and
+    // not 300 ms of listening before it.
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took < Duration::from_millis(400), "{took:?}");
+}
+
+#[test]
+fn a_press_reads_one_element_and_the_whole_tree_only_when_it_must() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    assert!(c.capture_once().unwrap());
+    let table = sent(&mut brain)
+        .into_iter()
+        .find(|(k, _)| k == ev::AX_ELEMENTS)
+        .unwrap()
+        .1;
+    let press = json!([{"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background",
+        "element": {"table": table["table"], "n": 1}}]);
+    for (one, read, trees) in [(true, "element", 1), (false, "tree", 2)] {
+        *h.one_element.borrow_mut() = one;
+        let before = h.ax_reads.borrow().len();
+        let r = command(&mut brain, &mut c, press.clone());
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        assert_eq!(r[0]["observed"]["ms"]["read"], read);
+        // The settled frame's table is one read; checking the press adds one only without `recheck`.
+        assert_eq!(h.ax_reads.borrow().len() - before, trees);
+    }
+    assert_eq!(h.acted.borrow().len(), 2);
+}
+
+struct FrontLauncher(bool);
+
+impl freefall_client_core::backend::Launcher for FrontLauncher {
+    fn open(&mut self, _target: &str, _mode: Mode) -> Result<(), String> {
+        Ok(())
+    }
+    fn is_running_as(&self, target: &str, pid: u32) -> bool {
+        self.0 && target == "Calculator" && pid == APP.pid
+    }
+}
+
+#[test]
+fn opening_the_app_already_in_front_does_not_wait_for_another() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    *h.active.borrow_mut() = Some(APP);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.ax_full_screen = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    c.set_launcher(Box::new(FrontLauncher(true)));
+    sent(&mut brain);
+    brain.say(
+        ev::COMMANDS,
+        json!({"cmds": [{"cmd_id": "c1", "line": "open \"Calculator\"", "mode": "drive"}]}),
+    );
+    let start = Instant::now();
+    c.pump(T).unwrap();
+    assert!(start.elapsed() < Duration::from_millis(1000), "{:?}", start.elapsed());
+    let s = sent(&mut brain);
+    assert_eq!(s[0].1["results"][0]["observed"]["activated"], true, "{s:?}");
+}
+
+#[test]
+fn a_press_that_works_late_is_waited_for_before_the_frame_and_the_next_key() {
+    const LATE: Duration = Duration::from_millis(260); // GTK 4
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    *h.one_element.borrow_mut() = true;
+    *h.press_delay.borrow_mut() = LATE;
+    assert!(c.capture_once().unwrap());
+    let s = sent(&mut brain);
+    let table = &s.iter().find(|(k, _)| k == ev::AX_ELEMENTS).unwrap().1["table"];
+    let press = json!({"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "background",
+        "element": {"table": table, "n": 1}});
+    let key = json!({"cmd_id": "c2", "line": "press tab", "frame_seq": 1, "mode": "background"});
+
+    let start = Instant::now();
+    command(&mut brain, &mut c, json!([press]));
+    let took = start.elapsed();
+    assert!(took >= LATE + Duration::from_millis(50), "{took:?}");
+    assert!(took < Duration::from_millis(700), "{took:?}");
+
+    // A key does not overtake the button pressed before it.
+    let mut both = press.clone();
+    both["cmd_id"] = json!("c3");
+    let start = Instant::now();
+    let r = command(&mut brain, &mut c, json!([both, key]));
+    assert!(r.iter().all(|r| r["ok"] == true), "{r:?}");
+    assert!(
+        start.elapsed() >= LATE + Duration::from_millis(150),
+        "{:?}",
+        start.elapsed()
+    );
+}

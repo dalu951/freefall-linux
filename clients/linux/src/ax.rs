@@ -11,7 +11,8 @@ use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, Source};
 /// GTK ignores a button's second "click" action while the first one's press
 /// animation runs (GtkButton's 250 ms activate timeout): "1000" typed at
 /// 0.2 s per key came out as "100". A second press of the same object waits
-/// this long after the first.
+/// this long after the first, also with other buttons pressed in between
+/// ("19+12" came out as 9+12 or 19+2).
 const SAME_PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub struct AtspiAx<S: Source> {
@@ -25,7 +26,10 @@ pub struct AtspiAx<S: Source> {
     /// wrong place of a full-screen frame. Elements then carry no position:
     /// they are pressed by name (`press #N`), never matched to a pixel click.
     pub no_positions: bool,
-    last_press: Option<(ObjRef, std::time::Instant)>,
+    /// The presses of the last `SAME_PRESS_GAP`.
+    pressed: Vec<(ObjRef, std::time::Instant)>,
+    /// When the buttons pressed so far have run their actions.
+    takes_effect: Option<std::time::Instant>,
 }
 
 impl<S: Source> AtspiAx<S> {
@@ -36,7 +40,8 @@ impl<S: Source> AtspiAx<S> {
             listed: Vec::new(),
             last_target: None,
             no_positions: false,
-            last_press: None,
+            pressed: Vec::new(),
+            takes_effect: None,
         }
     }
 }
@@ -55,6 +60,56 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         self.listed = listed;
         self.last_target = Some(target);
         Ok(roots)
+    }
+
+    fn recheck(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Option<AxElement> {
+        if self.last_target != Some(target) || self.probe.start_time(target.pid) != Some(target.start_time) {
+            return None;
+        }
+        let named = |l: &&Listed| {
+            l.role == element.role
+                && l.title.as_ref() == element.title.as_ref()
+                && l.label.as_ref() == element.label.as_ref()
+        };
+        let mut alike = self.listed.iter().filter(named);
+        let l = if self.no_positions {
+            // Only the name tells elements apart: a second one needs the
+            // whole tree (and `act` refuses the press).
+            alike.next().filter(|_| alike.next().is_none())?
+        } else {
+            let rect = [element.x, element.y, element.w, element.h];
+            alike.find(|l| l.rect == rect)?
+        };
+        let i = self.src.info(&l.obj).ok()?;
+        if i.secure() || !atspi::has_state(&i.states, atspi::state::SHOWING) {
+            return None;
+        }
+        let rect = match (self.no_positions, i.extents) {
+            (true, _) => l.rect,
+            (false, e) => atspi::to_frame(e?, region, frame),
+        };
+        let text = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
+        // `act` finds the object by exactly these: any difference (a renamed
+        // or moved button) goes through a fresh tree instead.
+        if atspi::role(&i.role_name).0 != l.role
+            || text(&i.name) != l.title
+            || text(&i.description) != l.label
+            || rect != l.rect
+        {
+            return None;
+        }
+        let enabled =
+            atspi::has_state(&i.states, atspi::state::ENABLED) || atspi::has_state(&i.states, atspi::state::SENSITIVE);
+        Some(AxElement {
+            enabled: (!enabled).then_some(false),
+            ..element.clone()
+        })
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -88,20 +143,35 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         .ok_or("stale_target")?
         .obj
         .clone();
+        // Buttons run their actions in the order they were pressed. Anything
+        // else acts at once and would overtake a press still under way.
+        let button = matches!(action, AxAction::Press) && element.role == "button";
+        if !button {
+            std::thread::sleep(self.press_pending());
+        }
         match action {
             AxAction::Press => {
-                if let Some((obj, at)) = &self.last_press
-                    && *obj == found
-                {
+                if let Some((_, at)) = self.pressed.iter().rev().find(|(obj, _)| *obj == found) {
                     std::thread::sleep(SAME_PRESS_GAP.saturating_sub(at.elapsed()));
                 }
                 let r = self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press");
-                self.last_press = Some((found, std::time::Instant::now()));
+                let now = std::time::Instant::now();
+                if button && r.is_ok() {
+                    self.takes_effect = Some(now + self.src.press_delay(&found));
+                }
+                self.pressed.retain(|(_, at)| at.elapsed() < SAME_PRESS_GAP);
+                self.pressed.push((found, now));
                 r
             }
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
         }
+    }
+
+    fn press_pending(&self) -> std::time::Duration {
+        self.takes_effect
+            .map(|t| t.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_default()
     }
 
     fn active_target(&mut self) -> Option<TargetBinding> {
@@ -159,5 +229,86 @@ mod tests {
             ax.act(target, &pw, &AxAction::Insert("x".into())),
             Err("stale_target".into())
         );
+    }
+
+    #[test]
+    fn typing_waits_for_a_button_that_works_late() {
+        let late = std::time::Duration::from_millis(80);
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        ax.src.press_delay = late;
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let named = |n: &str| table.iter().find(|e| e.title.as_deref() == Some(n)).unwrap().clone();
+        assert!(ax.press_pending().is_zero());
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        assert!(!ax.press_pending().is_zero());
+        let start = std::time::Instant::now();
+        ax.act(target, &named("Name"), &AxAction::Insert("hi".into())).unwrap();
+        assert!(start.elapsed() >= late / 2, "{:?}", start.elapsed());
+        assert!(ax.press_pending().is_zero());
+    }
+
+    #[test]
+    fn the_same_button_waits_also_after_another_one() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let named = |n: &str| table.iter().find(|e| e.title.as_deref() == Some(n)).unwrap().clone();
+        let start = std::time::Instant::now();
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        ax.act(target, &named("Name"), &AxAction::Press).unwrap();
+        assert!(start.elapsed() < SAME_PRESS_GAP / 2, "another object does not wait");
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        assert!(start.elapsed() >= SAME_PRESS_GAP, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_recheck_reads_one_object_and_gives_up_on_any_difference() {
+        use crate::atspi::state;
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let region = [100.0, 100.0, 400.0, 300.0];
+        let frame = [400, 300];
+        let go_obj = obj(":1.5", "/go");
+        let fresh = |no_positions: bool| {
+            let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+            ax.no_positions = no_positions;
+            let roots = ax.tree(target, region, frame).unwrap();
+            let (table, _) = element_table(&roots, target, frame);
+            let go = table.iter().find(|e| e.title.as_deref() == Some("Go")).unwrap().clone();
+            ax.src.info_reads.clear();
+            (ax, go)
+        };
+        for no_positions in [false, true] {
+            let (mut ax, go) = fresh(no_positions);
+            assert_eq!(ax.recheck(target, &go, region, frame), Some(go.clone()));
+            assert_eq!(ax.src.info_reads, vec![go_obj.clone()], "only the button itself");
+            assert_eq!(ax.act(target, &go, &AxAction::Press), Ok("ax-press"));
+
+            // Greyed out meanwhile: said so, and the session refuses the press.
+            ax.src.nodes.get_mut(&go_obj).unwrap().0.states = vec![1 << state::SHOWING, 0];
+            assert_eq!(ax.recheck(target, &go, region, frame).unwrap().enabled, Some(false));
+            // Hidden, renamed or turned into a password field: the tree decides.
+            ax.src.nodes.get_mut(&go_obj).unwrap().0.states = vec![1 << state::ENABLED, 0];
+            assert_eq!(ax.recheck(target, &go, region, frame), None);
+            let (mut ax, go) = fresh(no_positions);
+            ax.src.nodes.get_mut(&go_obj).unwrap().0.name = "Delete".into();
+            assert_eq!(ax.recheck(target, &go, region, frame), None);
+            let (mut ax, go) = fresh(no_positions);
+            ax.src.nodes.get_mut(&go_obj).unwrap().0.role = crate::atspi::ROLE_PASSWORD_TEXT;
+            assert_eq!(ax.recheck(target, &go, region, frame), None);
+            // Another process, or the same pid reused.
+            let other = TargetBinding { pid: 10, start_time: 8 };
+            assert_eq!(ax.recheck(other, &go, region, frame), None);
+        }
+        let (mut ax, go) = fresh(false);
+        ax.src.nodes.get_mut(&go_obj).unwrap().0.extents = Some([0, 0, 5, 5]);
+        assert_eq!(ax.recheck(target, &go, region, frame), None, "moved");
+        // Two alike without positions: never picked by itself.
+        let (mut ax, go) = fresh(true);
+        let twin = ax.listed.iter().find(|l| l.obj == go_obj).unwrap().clone();
+        ax.listed.push(twin);
+        assert_eq!(ax.recheck(target, &go, region, frame), None);
     }
 }

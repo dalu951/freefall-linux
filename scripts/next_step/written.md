@@ -1,5 +1,8 @@
 # Made-up tasks for the next-step guesser
 
+`written/` holds 740 tasks in 24 apps, written by Claude Fable (2026-12-23). `python check_written.py written/*.json`
+checks them, `python build_data.py --only written,sums` turns them into examples.
+
 The guesser sees a task, the app, the last three commands and what is on the screen, and picks the next command. One file
 describes one app in one language and tasks a user might give in it. File name: `<app>_<de|en>.json`.
 

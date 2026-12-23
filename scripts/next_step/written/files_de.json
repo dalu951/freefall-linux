@@ -1,0 +1,28 @@
+{
+"app": "Dateien",
+"screens": {
+"ordner": [["Zurück","button"],["Vor","button"],["Persönlicher Ordner","button"],["Dokumente","button"],["Suchen","toggle"],["Ansicht umschalten","button"],["Hauptmenü","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Zuletzt verwendet","list item"],["Favoriten","list item"],["Persönlicher Ordner","list item"],["Schreibtisch","list item"],["Dokumente","list item"],["Downloads","list item"],["Bilder","list item"],["Musik","list item"],["Videos","list item"],["Papierkorb","list item"],["Andere Orte","list item"],["Name","button"],["Größe","button"],["Geändert","button"],["Rechnungen","cell"],["Steuer 2025","cell"],["Bewerbung.odt","cell"],["Einkaufsliste.txt","cell"],["Mietvertrag.pdf","cell"],["Notizen.txt","cell"],["Urlaubsplanung.ods","cell"],["7 Objekte","text"]],
+"downloads": [["Zurück","button"],["Vor","button"],["Persönlicher Ordner","button"],["Downloads","button"],["Suchen","toggle"],["Ansicht umschalten","button"],["Hauptmenü","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Zuletzt verwendet","list item"],["Favoriten","list item"],["Persönlicher Ordner","list item"],["Schreibtisch","list item"],["Dokumente","list item"],["Downloads","list item"],["Bilder","list item"],["Musik","list item"],["Videos","list item"],["Papierkorb","list item"],["Andere Orte","list item"],["Name","button"],["Größe","button"],["Geändert","button"],["fahrplan.pdf","cell"],["hintergrund.jpg","cell"],["setup.tar.gz","cell"],["Formular_ausgefüllt.pdf","cell"],["4 Objekte","text"]],
+"kontextmenue": [["Öffnen","menu item"],["Öffnen mit …","menu item"],["Ausschneiden","menu item"],["Kopieren","menu item"],["Verschieben nach …","menu item"],["Kopieren nach …","menu item"],["Umbenennen …","menu item"],["Komprimieren …","menu item"],["In den Papierkorb verschieben","menu item"],["Eigenschaften","menu item"]],
+"neuer_ordner": [["Neuer Ordner","heading"],["Ordnername","label"],["Ordnername","field"],["Abbrechen","button"],["Anlegen","button"],["Schließen","button"]],
+"umbenennen": [["Datei umbenennen","heading"],["Dateiname","label"],["Dateiname","field"],["Abbrechen","button"],["Umbenennen","button"],["Schließen","button"]],
+"hauptmenue": [["Neues Fenster","menu item"],["Neuer Reiter","menu item"],["Verkleinern","button"],["100 %","label"],["Vergrößern","button"],["Sortieren","heading"],["A–Z","radio button"],["Z–A","radio button"],["Zuletzt geändert","radio button"],["Größe","radio button"],["Ordner vor Dateien","check box"],["Verborgene Dateien anzeigen","check box"],["Einstellungen","menu item"],["Tastenkürzel","menu item"],["Hilfe","menu item"],["Info zu Dateien","menu item"]]
+},
+"tasks": [
+{"task": "leg mir bitte einen neuen Ordner namens Belege an", "steps": [["ordner","press ctrl+shift+n"],["neuer_ordner","type into \"Ordnername\" [field]"],["neuer_ordner","press \"Anlegen\" [button]"],["ordner","done"]]},
+{"task": "geh mal in die Downloads", "steps": [["ordner","press \"Downloads\" [list item]"],["downloads","done"]]},
+{"task": "Notizen.txt soll ab jetzt Ideen.txt heißen", "steps": [["ordner","type into \"Notizen.txt\" [cell]"],["ordner","press f2"],["umbenennen","type into \"Dateiname\" [field]"],["umbenennen","press \"Umbenennen\" [button]"],["ordner","done"]]},
+{"task": "schmeiß die Einkaufsliste weg", "steps": [["ordner","type into \"Einkaufsliste.txt\" [cell]"],["ordner","press delete"],["ordner","done"]]},
+{"task": "Ich brauch die versteckten Dateien, kannst du die einblenden?", "steps": [["ordner","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Verborgene Dateien anzeigen\" [check box]"],["ordner","done"]]},
+{"task": "Kopier den Mietvertrag und füg ihn bei den Downloads ein", "steps": [["ordner","type into \"Mietvertrag.pdf\" [cell]"],["ordner","press ctrl+c"],["ordner","press \"Downloads\" [list item]"],["downloads","press ctrl+v"],["downloads","done"]]},
+{"task": "die dicksten Dateien nach oben", "steps": [["ordner","press \"Größe\" [button]"],["ordner","done"]]},
+{"task": "zeig mir meine Dokumente", "steps": [["ordner","done"]]},
+{"task": "Ich wollte gerade einen Ordner anlegen, hab's mir aber anders überlegt. Mach das Fenster wieder zu.", "steps": [["neuer_ordner","press \"Abbrechen\" [button]"],["ordner","done"]]},
+{"task": "Gib dem Ordner Rechnungen über das Rechtsklick-Menü den Namen Rechnungen alt", "steps": [["ordner","type into \"Rechnungen\" [cell]"],["ordner","press shift+f10"],["kontextmenue","press \"Umbenennen …\" [menu item]"],["umbenennen","type into \"Dateiname\" [field]"],["umbenennen","press \"Umbenennen\" [button]"],["ordner","done"]]},
+{"task": "schneid die Urlaubsplanung aus und leg sie im Download-Ordner ab", "steps": [["ordner","type into \"Urlaubsplanung.ods\" [cell]"],["ordner","press shift+f10"],["kontextmenue","press \"Ausschneiden\" [menu item]"],["ordner","press \"Downloads\" [list item]"],["downloads","press ctrl+v"],["downloads","done"]]},
+{"task": "einen Schritt zurück bitte", "steps": [["downloads","press \"Zurück\" [button]"],["ordner","done"]]},
+{"task": "räum die Downloads komplett leer, alles in den Müll", "steps": [["downloads","press ctrl+a"],["downloads","press delete"],["downloads","done"]]},
+{"task": "Könntest du bei den heruntergeladenen Sachen einen Unterordner Alt erstellen?", "steps": [["ordner","press \"Downloads\" [list item]"],["downloads","press ctrl+shift+n"],["neuer_ordner","type into \"Ordnername\" [field]"],["neuer_ordner","press \"Anlegen\" [button]"],["downloads","done"]]},
+{"task": "Ordner sollen immer zuerst kommen, danach erst die Dateien", "steps": [["ordner","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Ordner vor Dateien\" [check box]"],["ordner","done"]]}
+]
+}

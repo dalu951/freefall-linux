@@ -12,7 +12,8 @@ Sources (each optional, skipped when missing):
   osworld  ~/.freefall/datasets/osworld_rexx/data/*.parquet
            (REXX-NEW/computer-use, Apache-2.0; Ubuntu, AT-SPI tree)
   freefall ~/.freefall/training/*/examples.jsonl (own recorded runs)
-  written  ~/.freefall/decider/written/*.json (made-up tasks, see written.md)
+  written  scripts/next_step/written/*.json (tasks made up by Claude Fable, see written.md)
+  sums     generated: sums typed on a keypad
 
 Output: <out>/<source>_<split>.jsonl with
   {"src","split","group","task","app","history","cands","label"}
@@ -671,7 +672,7 @@ def written(max_cands: int, rng, root: Path | None = None) -> dict[str, list]:
     """Made-up tasks, split by app (15 % test): an app in the test set is one
     the model never saw. A file with a problem stops the build."""
     out: dict[str, list] = {"train": [], "test": []}
-    for f in sorted((root or HOME / ".freefall" / "decider" / "written").glob("*.json")):
+    for f in sorted((root or Path(__file__).parent / "written").glob("*.json")):
         data = json.loads(f.read_text(encoding="utf-8"))
         if problems := written_problems(data):
             raise SystemExit(f"{f.name}: " + "; ".join(problems[:5]))
@@ -688,6 +689,45 @@ def written(max_cands: int, rng, root: Path | None = None) -> dict[str, list]:
                 if ex:
                     out[split].append(ex)
                 hist.append(gold)
+    return out
+
+
+# ---------------------------------------------------------------------- sums
+SUM_WORDS = [
+    ("+", ["+", "plus", "und"], ["+", "plus"]),
+    ("−", ["-", "minus", "weniger"], ["-", "minus"]),
+    ("×", ["*", "mal", "x"], ["*", "times", "x"]),
+    ("÷", ["/", "geteilt durch", "durch"], ["/", "divided by", "over"]),
+]
+SUM_DE = ["rechne {}", "was ist {}", "wie viel ist {}", "{} bitte", "tippe {} ein", "{}", "berechne mal {}"]
+SUM_EN = ["what is {}", "calculate {}", "{}", "work out {}", "add up {}", "type {} and give me the result"]
+
+
+def sums(max_cands: int, rng, count: int = 600) -> dict[str, list]:
+    """Digits of the task pressed in order. The screen stays the one the turn
+    began with, as the guesser sees it: the planner writes all lines at once."""
+    out: dict[str, list] = {"train": [], "test": []}
+    for i in range(count):
+        german = rng.random() < 0.6
+        sign, de, en = rng.choice(SUM_WORDS)
+        a, b = (rng.randint(1, 10 ** rng.randint(1, 3)) for _ in "ab")
+        task = rng.choice(SUM_DE if german else SUM_EN).format(f"{a} {rng.choice(de if german else en)} {b}")
+        old = rng.choice(["0", "0", str(rng.randint(1, 999))])
+        clear, equals = rng.choice([("C", "="), ("AC", "="), ("Löschen" if german else "Clear", "=")])
+        names = [*"789456123", "0", ".", *"+−×÷", equals, clear, "(", ")", "%"]
+        if rng.random() < 0.5:
+            rng.shuffle(names)
+        els = [(old, rng.choice(["text", "label", "field"])), *((n, "button") for n in names)]
+        cands = list(element_cands(els).values())
+        presses = [*([clear] if old != "0" else []), *str(a), sign, *str(b), equals]
+        split = split_of(f"{a}{sign}{b}", 0.1)
+        hist: list[str] = []
+        app = "Taschenrechner" if german else "Calculator"
+        for gold in [*(el_cmd("press", n, "button") for n in presses), DONE]:
+            ex = finish("sums", split, f"sum{i}", task, app, hist, cands, gold, rng, max_cands)
+            if ex:
+                out[split].append(ex)
+            hist.append(gold)
     return out
 
 

@@ -1,0 +1,27 @@
+{
+"app": "Thunderbird",
+"screens": {
+"main": [["New Message","button"],["Get Messages","button"],["Search","field"],["Thunderbird Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Inbox","tree item"],["Drafts","tree item"],["Sent","tree item"],["Archives","tree item"],["Junk","tree item"],["Trash","tree item"],["Unread","toggle"],["Starred","toggle"],["Contact","toggle"],["Attachment","toggle"],["Potluck on Saturday","cell"],["Invoice 2087 – garage","cell"],["Your flight confirmation","cell"],["You have won a prize draw!","cell"],["Bike repair ready for pickup","cell"],["Minutes of the tenants' meeting","cell"],["Reply","button"],["Reply All","button"],["Forward","button"],["Archive","button"],["Junk","button"],["Delete","button"],["Tag","button"],["Unread: 5","label"],["Total: 388","label"]],
+"compose": [["Send","button"],["Spelling","button"],["Save","button"],["Attach","button"],["From","combo box"],["To","field"],["Cc","button"],["Bcc","button"],["Subject","field"],["Paragraph","combo box"],["Bold","toggle"],["Italic","toggle"],["Underline","toggle"],["Bulleted List","button"],["Message body","document"],["Minimize","button"],["Maximize","button"],["Close","button"]],
+"attach": [["Cancel","button"],["Attach File(s)","heading"],["Open","button"],["Recent","list item"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["Pictures","list item"],["Type a file name","field"],["lease-signed.pdf","cell"],["meter-reading.jpg","cell"],["packing-list.ods","cell"],["cv-2026.odt","cell"],["All Files","combo box"]],
+"discard": [["Save Message?","heading"],["Save this message to your Drafts folder and close the Write window?","label"],["Discard Changes","button"],["Cancel","button"],["Save","button"],["Close","button"]],
+"tagmenu": [["New Tag…","menu item"],["Manage Tags…","menu item"],["Remove All Tags","menu item"],["Important","menu item"],["Work","menu item"],["Personal","menu item"],["To Do","menu item"],["Later","menu item"]]
+},
+"tasks": [
+{"task": "tell the landlord the boiler is fixed, short and friendly", "steps": [["main","press \"New Message\" [button]"],["compose","type into \"To\" [field]"],["compose","type into \"Subject\" [field]"],["compose","type into \"Message body\" [document]"],["compose","press \"Send\" [button]"],["main","done"]]},
+{"task": "The letting agency wants the signed lease back. New mail to them, subject Lease, and attach the scan, no text needed", "steps": [["main","press \"New Message\" [button]"],["compose","type into \"To\" [field]"],["compose","type into \"Subject\" [field]"],["compose","press \"Attach\" [button]"],["attach","type into \"lease-signed.pdf\" [cell]"],["attach","press \"Open\" [button]"],["compose","press \"Send\" [button]"],["main","done"]]},
+{"task": "answer everybody on the potluck mail: I'll bring dessert", "steps": [["main","type into \"Potluck on Saturday\" [cell]"],["main","press \"Reply All\" [button]"],["compose","type into \"Message body\" [document]"],["compose","press \"Send\" [button]"],["main","done"]]},
+{"task": "that prize draw thing is obviously spam, flag it as such", "steps": [["main","type into \"You have won a prize draw!\" [cell]"],["main","press \"Junk\" [button]"],["main","done"]]},
+{"task": "mark the flight confirmation as important so I find it again", "steps": [["main","type into \"Your flight confirmation\" [cell]"],["main","press \"Tag\" [button]"],["tagmenu","press \"Important\" [menu item]"],["main","done"]]},
+{"task": "only show me what I haven't read yet", "steps": [["main","press \"Unread\" [toggle]"],["main","done"]]},
+{"task": "look for anything from the dentist", "steps": [["main","type into \"Search\" [field]"],["main","press return"],["main","done"]]},
+{"task": "save what I've written so far, ctrl+s is fine", "steps": [["compose","press ctrl+s"],["compose","done"]]},
+{"task": "I don't want to attach anything after all, close the file picker", "steps": [["attach","press \"Cancel\" [button]"],["compose","done"]]},
+{"task": "Bin this draft, I won't send it and I don't want it kept", "steps": [["compose","press \"Close\" [button]"],["discard","press \"Discard Changes\" [button]"],["main","done"]]},
+{"task": "oh wait, I'm not done writing – don't close the message", "steps": [["discard","press \"Cancel\" [button]"],["compose","done"]]},
+{"task": "open the inbox", "steps": [["main","done"]]},
+{"task": "pass the garage invoice on to my partner with a line saying I've already paid it", "steps": [["main","type into \"Invoice 2087 – garage\" [cell]"],["main","press \"Forward\" [button]"],["compose","type into \"To\" [field]"],["compose","type into \"Message body\" [document]"],["compose","press \"Send\" [button]"],["main","done"]]},
+{"task": "I've picked the bike up, that mail can go", "steps": [["main","type into \"Bike repair ready for pickup\" [cell]"],["main","press \"Delete\" [button]"],["main","done"]]},
+{"task": "what did I send out lately?", "steps": [["main","press \"Sent\" [tree item]"],["main","done"]]}
+]
+}

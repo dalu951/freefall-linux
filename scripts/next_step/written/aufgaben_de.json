@@ -1,0 +1,28 @@
+{
+"app": "Aufgaben",
+"screens": {
+"liste": [["Neue Liste","button"],["Hauptmenü","toggle"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Eingang","list item"],["Heute","list item"],["Geplant","list item"],["Alle","list item"],["Persönlich","list item"],["Haushalt","list item"],["Arbeit","list item"],["Persönlich","heading"],["Altglas wegbringen","check box"],["Altglas wegbringen","button"],["Steuererklärung abgeben","check box"],["Steuererklärung abgeben","button"],["Fenster putzen","check box"],["Fenster putzen","button"],["Zahnarzt anrufen","check box"],["Zahnarzt anrufen","button"],["Geschenk für Papa besorgen","check box"],["Geschenk für Papa besorgen","button"],["Neue Aufgabe","field"],["Erledigt (2)","button"]],
+"details": [["Neue Liste","button"],["Hauptmenü","toggle"],["Schließen","button"],["Eingang","list item"],["Heute","list item"],["Geplant","list item"],["Persönlich","list item"],["Haushalt","list item"],["Arbeit","list item"],["Titel","field"],["Notizen","document"],["Fällig","label"],["Heute","button"],["Morgen","button"],["Kein Datum","button"],["Priorität","combo box"],["Löschen","button"],["Neue Aufgabe","field"]],
+"heute": [["Neue Liste","button"],["Hauptmenü","toggle"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Eingang","list item"],["Heute","list item"],["Geplant","list item"],["Alle","list item"],["Persönlich","list item"],["Haushalt","list item"],["Arbeit","list item"],["Heute","heading"],["Mittwoch, 23. Dezember","label"],["Baum schmücken","check box"],["Baum schmücken","button"],["Rotkohl auftauen","check box"],["Rotkohl auftauen","button"],["Überfällig","label"],["Bücherei: Bücher zurückgeben","check box"],["Bücherei: Bücher zurückgeben","button"],["Neue Aufgabe","field"]],
+"neue_liste": [["Neue Liste","heading"],["Listenname","field"],["Farbe","button"],["Speicherort","combo box"],["Abbrechen","button"],["Liste erstellen","button"]],
+"menue": [["Liste umbenennen …","menu item"],["Liste löschen …","menu item"],["Erledigte Aufgaben löschen","menu item"],["Archivieren","menu item"],["Tastaturkürzel","menu item"],["Hilfe","menu item"],["Info zu Aufgaben","menu item"]],
+"liste_weg": [["Liste „Haushalt“ löschen?","heading"],["Alle Aufgaben dieser Liste gehen verloren.","label"],["Das kann nicht rückgängig gemacht werden.","label"],["Abbrechen","button"],["Löschen","button"],["Schließen","button"]]
+},
+"tasks": [
+{"task": "schreib Katzenfutter kaufen mit auf", "steps": [["liste","type into \"Neue Aufgabe\" [field]"],["liste","press return"],["liste","done"]]},
+{"task": "Altglas hab ich vorhin weggebracht", "steps": [["liste","press \"Altglas wegbringen\" [check box]"],["liste","done"]]},
+{"task": "Die Steuererklärung muss morgen raus, gib ihr die höchste Priorität", "steps": [["liste","press \"Steuererklärung abgeben\" [button]"],["details","press \"Morgen\" [button]"],["details","type into \"Priorität\" [combo box]"],["details","done"]]},
+{"task": "notier beim Geschenk für Papa, dass er sich das Vogelbuch gewünscht hat", "steps": [["liste","press \"Geschenk für Papa besorgen\" [button]"],["details","type into \"Notizen\" [document]"],["details","done"]]},
+{"task": "was muss heute noch alles?", "steps": [["liste","press \"Heute\" [list item]"],["heute","done"]]},
+{"task": "ich brauch eine eigene Liste für den Umzug", "steps": [["liste","press \"Neue Liste\" [button]"],["neue_liste","type into \"Listenname\" [field]"],["neue_liste","press \"Liste erstellen\" [button]"],["liste","done"]]},
+{"task": "räum die abgehakten Sachen weg, die stören nur", "steps": [["liste","press \"Hauptmenü\" [toggle]"],["menue","press \"Erledigte Aufgaben löschen\" [menu item]"],["liste","done"]]},
+{"task": "Die Haushaltsliste hat sich erledigt, wir haben jetzt eine Putzhilfe. Komplett entfernen, ja, ich bin sicher", "steps": [["liste","press \"Haushalt\" [list item]"],["liste","press \"Hauptmenü\" [toggle]"],["menue","press \"Liste löschen …\" [menu item]"],["liste_weg","press \"Löschen\" [button]"],["liste","done"]]},
+{"task": "Halt, nein! Die Liste soll bleiben", "steps": [["liste_weg","press \"Abbrechen\" [button]"],["liste","done"]]},
+{"task": "Fenster putzen kannst du streichen, das macht jetzt die Firma", "steps": [["liste","press \"Fenster putzen\" [button]"],["details","press \"Löschen\" [button]"],["liste","done"]]},
+{"task": "aus Zahnarzt anrufen mach bitte Kieferorthopädin anrufen", "steps": [["liste","press \"Zahnarzt anrufen\" [button]"],["details","type into \"Titel\" [field]"],["details","press return"],["liste","done"]]},
+{"task": "zeig mir, was heute ansteht", "steps": [["heute","done"]]},
+{"task": "Für heute kommt noch dazu: Paket zur Post bringen", "steps": [["liste","press \"Heute\" [list item]"],["heute","type into \"Neue Aufgabe\" [field]"],["heute","press return"],["heute","done"]]},
+{"task": "Mach eine Liste Garten auf und trag da gleich Hecke schneiden ein", "steps": [["liste","press \"Neue Liste\" [button]"],["neue_liste","type into \"Listenname\" [field]"],["neue_liste","press \"Liste erstellen\" [button]"],["liste","type into \"Neue Aufgabe\" [field]"],["liste","press return"],["liste","done"]]},
+{"task": "doch keine neue Liste, drück einfach Escape", "steps": [["neue_liste","press escape"],["liste","done"]]}
+]
+}

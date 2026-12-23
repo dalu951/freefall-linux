@@ -1,0 +1,28 @@
+{
+"app": "Kalender",
+"screens": {
+"woche": [["Neuer Termin","button"],["Heute","button"],["Zurück","button"],["Weiter","button"],["Dezember 2026","label"],["Woche","toggle"],["Monat","toggle"],["Termine suchen","field"],["Hauptmenü","toggle"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Privat","check box"],["Arbeit","check box"],["Familie","check box"],["Geburtstage","check box"],["KW 52","label"],["Mo 21","label"],["Di 22","label"],["Mi 23","label"],["Do 24","label"],["Fr 25","label"],["Sa 26","label"],["So 27","label"],["Teamrunde","button"],["Zahnarzt","button"],["Yoga","button"],["Elternabend","button"],["Heiligabend","button"],["1. Weihnachtstag","button"],["Altpapier","button"],["Zuletzt abgeglichen: 09:12","label"]],
+"monat": [["Neuer Termin","button"],["Heute","button"],["Zurück","button"],["Weiter","button"],["Februar 2027","label"],["Woche","toggle"],["Monat","toggle"],["Termine suchen","field"],["Hauptmenü","toggle"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Privat","check box"],["Arbeit","check box"],["Familie","check box"],["Geburtstage","check box"],["Mo","label"],["Di","label"],["Mi","label"],["Do","label"],["Fr","label"],["Sa","label"],["So","label"],["Winterferien","button"],["Schornsteinfeger","button"],["Geburtstag Oma","button"],["Autowerkstatt","button"],["Valentinstag","button"],["Rosenmontag","button"],["2 weitere Termine","button"],["Zuletzt abgeglichen: 09:12","label"]],
+"termin": [["Abbrechen","button"],["Termin","heading"],["Speichern","button"],["Titel","field"],["Ort","field"],["Ganztägig","switch"],["Beginn","field"],["Ende","field"],["Wiederholen","combo box"],["Erinnerung hinzufügen","button"],["Kalender","combo box"],["Notizen","document"],["Termin löschen","button"]],
+"detail": [["Zahnarzt","heading"],["Di, 22. Dezember, 14:30 – 15:15","label"],["Praxis am Markt","label"],["Kalender: Privat","label"],["Keine Erinnerung","label"],["Bearbeiten","button"],["Löschen","button"],["Schließen","button"]],
+"loeschen": [["Termin löschen?","heading"],["Der Termin „Zahnarzt“ wird aus dem Kalender „Privat“ entfernt.","label"],["Das lässt sich nicht rückgängig machen.","label"],["Abbrechen","button"],["Löschen","button"],["Schließen","button"]],
+"menue": [["Kalender abgleichen","menu item"],["Kalender verwalten …","menu item"],["Importieren …","menu item"],["Wetter","menu item"],["Online-Konten …","menu item"],["Tastaturkürzel","menu item"],["Info zu Kalender","menu item"]]
+},
+"tasks": [
+{"task": "trag für Donnerstag um 10 einen Friseurtermin ein", "steps": [["woche","press \"Neuer Termin\" [button]"],["termin","type into \"Titel\" [field]"],["termin","type into \"Beginn\" [field]"],["termin","press \"Speichern\" [button]"],["woche","done"]]},
+{"task": "Neuer Eintrag: Raclette bei den Nachbarn, Samstag von 18 bis 22 Uhr, drüben im Hinterhaus", "steps": [["woche","press \"Neuer Termin\" [button]"],["termin","type into \"Titel\" [field]"],["termin","type into \"Ort\" [field]"],["termin","type into \"Beginn\" [field]"],["termin","type into \"Ende\" [field]"],["termin","press \"Speichern\" [button]"],["woche","done"]]},
+{"task": "wann genau war nochmal der Zahnarzt?", "steps": [["woche","press \"Zahnarzt\" [button]"],["detail","done"]]},
+{"task": "Zahnarzt fällt aus, der kann raus aus dem Kalender", "steps": [["woche","press \"Zahnarzt\" [button]"],["detail","press \"Löschen\" [button]"],["loeschen","press \"Löschen\" [button]"],["woche","done"]]},
+{"task": "Stopp, nicht entfernen! Den Termin brauche ich noch", "steps": [["loeschen","press \"Abbrechen\" [button]"],["detail","done"]]},
+{"task": "zeig mir den ganzen Monat", "steps": [["woche","press \"Monat\" [toggle]"],["monat","done"]]},
+{"task": "Wochenansicht bitte", "steps": [["woche","done"]]},
+{"task": "spring zurück auf heute, ich bin irgendwo im Februar gelandet", "steps": [["monat","press \"Heute\" [button]"],["monat","done"]]},
+{"task": "gleich mal die Kalender ab, auf dem Handy steht was anderes", "steps": [["woche","press \"Hauptmenü\" [toggle]"],["menue","press \"Kalender abgleichen\" [menu item]"],["woche","done"]]},
+{"task": "der Zahnarzt hat verlegt: jetzt 16 Uhr bis Viertel vor fünf", "steps": [["woche","press \"Zahnarzt\" [button]"],["detail","press \"Bearbeiten\" [button]"],["termin","type into \"Beginn\" [field]"],["termin","type into \"Ende\" [field]"],["termin","press \"Speichern\" [button]"],["woche","done"]]},
+{"task": "Ich vergess den Zahnarzt sonst wieder, stell mir da bitte eine Erinnerung ein", "steps": [["woche","press \"Zahnarzt\" [button]"],["detail","press \"Bearbeiten\" [button]"],["termin","press \"Erinnerung hinzufügen\" [button]"],["termin","press \"Speichern\" [button]"],["woche","done"]]},
+{"task": "Silvester als ganztägigen Termin am 31. eintragen, und zwar in den Familienkalender", "steps": [["woche","press \"Neuer Termin\" [button]"],["termin","type into \"Titel\" [field]"],["termin","press \"Ganztägig\" [switch]"],["termin","type into \"Beginn\" [field]"],["termin","type into \"Kalender\" [combo box]"],["termin","press \"Speichern\" [button]"],["woche","done"]]},
+{"task": "such mal nach dem Schornsteinfeger", "steps": [["woche","type into \"Termine suchen\" [field]"],["woche","press return"],["monat","done"]]},
+{"task": "blende die Arbeitstermine aus, ich hab Urlaub", "steps": [["woche","press \"Arbeit\" [check box]"],["woche","done"]]},
+{"task": "mach das Fensterchen mit dem Zahnarzt wieder zu, am besten mit Escape", "steps": [["detail","press escape"],["woche","done"]]}
+]
+}

@@ -1,0 +1,28 @@
+{
+"app": "COSMIC Files",
+"screens": {
+"folder": [["File","button"],["Edit","button"],["View","button"],["Sort","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Back","button"],["Forward","button"],["Home","button"],["Projects","button"],["Search","button"],["Recents","list item"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["Music","list item"],["Pictures","list item"],["Videos","list item"],["Trash","list item"],["Networks","list item"],["Name","button"],["Modified","button"],["Size","button"],["drafts","list item"],["old-invoices","list item"],["budget-2026.ods","list item"],["meeting-notes.md","list item"],["photo-backup.zip","list item"],["readme.txt","list item"],["todo.txt","list item"],["7 items","text"]],
+"trash": [["File","button"],["Edit","button"],["View","button"],["Sort","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Back","button"],["Forward","button"],["Trash","button"],["Search","button"],["Recents","list item"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["Music","list item"],["Pictures","list item"],["Videos","list item"],["Trash","list item"],["Networks","list item"],["Empty trash","button"],["Name","button"],["Modified","button"],["Size","button"],["tmp","list item"],["holiday-draft.odt","list item"],["screenshot-old.png","list item"],["3 items","text"]],
+"file_menu": [["New tab","menu item"],["New window","menu item"],["New folder...","menu item"],["New file...","menu item"],["Open","menu item"],["Open with...","menu item"],["Rename...","menu item"],["Add to sidebar","menu item"],["Move to trash","menu item"],["Close tab","menu item"],["Quit","menu item"]],
+"view_menu": [["Zoom in","menu item"],["Default size","menu item"],["Zoom out","menu item"],["Grid view","menu item"],["List view","menu item"],["Show hidden files","check box"],["List folders before files","check box"],["Show details","check box"],["Gallery preview","menu item"],["Settings...","menu item"],["About COSMIC Files...","menu item"]],
+"new_folder": [["Create new folder","heading"],["Folder name","label"],["Folder name","field"],["Cancel","button"],["Save","button"],["Close","button"]],
+"empty_dialog": [["Warning","image"],["Empty trash?","heading"],["Items in the trash will be permanently deleted","text"],["Cancel","button"],["Empty trash","button"],["Close","button"]]
+},
+"tasks": [
+{"task": "can you empty the trash for me", "steps": [["folder","press \"Trash\" [list item]"],["trash","press \"Empty trash\" [button]"],["empty_dialog","press \"Empty trash\" [button]"],["trash","done"]]},
+{"task": "I was about to wipe the bin but I'd rather keep that stuff after all, back out of it", "steps": [["empty_dialog","press \"Cancel\" [button]"],["trash","done"]]},
+{"task": "make a folder called receipts", "steps": [["folder","press \"File\" [button]"],["file_menu","press \"New folder...\" [menu item]"],["new_folder","type into \"Folder name\" [field]"],["new_folder","press \"Save\" [button]"],["folder","done"]]},
+{"task": "I prefer rows over icons, switch it", "steps": [["folder","press \"View\" [button]"],["view_menu","press \"List view\" [menu item]"],["folder","done"]]},
+{"task": "show dotfiles", "steps": [["folder","press ctrl+h"],["folder","done"]]},
+{"task": "todo.txt can go in the bin", "steps": [["folder","press \"todo.txt\" [list item]"],["folder","press delete"],["folder","done"]]},
+{"task": "What did I throw away lately? Let me see.", "steps": [["folder","press \"Trash\" [list item]"],["trash","done"]]},
+{"task": "open the trash", "steps": [["trash","done"]]},
+{"task": "Delete readme.txt and then clear out the trash for good", "steps": [["folder","press \"readme.txt\" [list item]"],["folder","press delete"],["folder","press \"Trash\" [list item]"],["trash","press \"Empty trash\" [button]"],["empty_dialog","press \"Empty trash\" [button]"],["trash","done"]]},
+{"task": "newest stuff on top please", "steps": [["folder","press \"Modified\" [button]"],["folder","done"]]},
+{"task": "give me another tab", "steps": [["folder","press ctrl+t"],["folder","done"]]},
+{"task": "Could you put directories ahead of files in the listing?", "steps": [["folder","press \"View\" [button]"],["view_menu","press \"List folders before files\" [check box]"],["folder","done"]]},
+{"task": "go back to where I was", "steps": [["trash","press \"Back\" [button]"],["folder","done"]]},
+{"task": "pin drafts to the sidebar so I can reach it faster", "steps": [["folder","press \"drafts\" [list item]"],["folder","press \"File\" [button]"],["file_menu","press \"Add to sidebar\" [menu item]"],["folder","done"]]},
+{"task": "I need two new folders in here: inbox first, then outbox", "steps": [["folder","press \"File\" [button]"],["file_menu","press \"New folder...\" [menu item]"],["new_folder","type into \"Folder name\" [field]"],["new_folder","press \"Save\" [button]"],["folder","press ctrl+shift+n"],["new_folder","type into \"Folder name\" [field]"],["new_folder","press \"Save\" [button]"],["folder","done"]]}
+]
+}

@@ -1,0 +1,28 @@
+{
+"app": "Texteditor",
+"screens": {
+"editor": [["Öffnen","button"],["Zuletzt geöffnete Dokumente","button"],["Neuer Reiter","button"],["Notizen.txt","label"],["~/Dokumente","label"],["Ansichtsoptionen","button"],["Hauptmenü","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Notizen.txt","tab"],["Einkauf.md","tab"],["Neues Dokument","tab"],["Reiter schließen","button"],["Textbereich","document"],["Dokumentübersicht","image"],["Zeile 12, Spalte 4","button"]],
+"suchen": [["Öffnen","button"],["Zuletzt geöffnete Dokumente","button"],["Neuer Reiter","button"],["Notizen.txt","label"],["~/Dokumente","label"],["Ansichtsoptionen","button"],["Hauptmenü","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Notizen.txt","tab"],["Einkauf.md","tab"],["Neues Dokument","tab"],["Reiter schließen","button"],["Textbereich","document"],["Suchen","field"],["3 von 7","label"],["Vorheriger Treffer","button"],["Nächster Treffer","button"],["Suchoptionen","button"],["Suche schließen","button"],["Ersetzen","field"],["Ersetzen","button"],["Alle ersetzen","button"],["Reguläre Ausdrücke","check box"],["Groß-/Kleinschreibung beachten","check box"],["Nur ganze Wörter","check box"],["Zeile 12, Spalte 4","button"]],
+"hauptmenue": [["Neues Fenster","menu item"],["Speichern","menu item"],["Speichern unter …","menu item"],["Änderungen verwerfen …","menu item"],["Suchen/Ersetzen …","menu item"],["Drucken …","menu item"],["Dokumenteigenschaften","menu item"],["Einstellungen","menu item"],["Tastenkürzel","menu item"],["Hilfe","menu item"],["Info zu Texteditor","menu item"]],
+"ansicht": [["Zeilennummern anzeigen","check box"],["Rechten Rand anzeigen","check box"],["Automatischer Zeilenumbruch","check box"],["Rechtschreibprüfung","check box"],["Einrückung","heading"],["Leerzeichen","radio button"],["Tabulatoren","radio button"],["Leerzeichen pro Tabulator","spin button"],["Dokumenttyp","button"]],
+"speichern_unter": [["Speichern unter","heading"],["Abbrechen","button"],["Name","field"],["Speichern","button"],["Persönlicher Ordner","list item"],["Schreibtisch","list item"],["Dokumente","list item"],["Downloads","list item"],["Ordner anlegen","button"],["Briefe","cell"],["Notizen.txt","cell"],["Protokoll.txt","cell"],["Zeichenkodierung","combo box"]],
+"ungespeichert": [["Änderungen speichern?","heading"],["Dokumente enthalten ungespeicherte Änderungen","text"],["Notizen.txt","check box"],["Abbrechen","button"],["Verwerfen","button"],["Speichern","button"]]
+},
+"tasks": [
+{"task": "sicher das mal eben", "steps": [["editor","press ctrl+s"],["editor","done"]]},
+{"task": "Tausch im ganzen Text 2025 gegen 2026 aus", "steps": [["editor","press ctrl+h"],["suchen","type into \"Suchen\" [field]"],["suchen","type into \"Ersetzen\" [field]"],["suchen","press \"Alle ersetzen\" [button]"],["suchen","done"]]},
+{"task": "Zeilennummern an, bitte", "steps": [["editor","press \"Ansichtsoptionen\" [button]"],["ansicht","press \"Zeilennummern anzeigen\" [check box]"],["ansicht","done"]]},
+{"task": "Speicher die Datei als Entwurf2.txt in Dokumente", "steps": [["editor","press ctrl+shift+s"],["speichern_unter","type into \"Name\" [field]"],["speichern_unter","press \"Dokumente\" [list item]"],["speichern_unter","press \"Speichern\" [button]"],["editor","done"]]},
+{"task": "häng noch Milch und Brot an die Notiz und speicher dann", "steps": [["editor","type into \"Textbereich\" [document]"],["editor","press ctrl+s"],["editor","done"]]},
+{"task": "rüber zum Einkaufszettel", "steps": [["editor","press \"Einkauf.md\" [tab]"],["editor","done"]]},
+{"task": "mach die Suche wieder zu", "steps": [["suchen","press escape"],["editor","done"]]},
+{"task": "Halt, ich will doch nicht schließen! Brich das ab.", "steps": [["ungespeichert","press \"Abbrechen\" [button]"],["editor","done"]]},
+{"task": "Wo steht denn überall Termin? Spring auch gleich zur nächsten Stelle.", "steps": [["editor","press ctrl+f"],["suchen","type into \"Suchen\" [field]"],["suchen","press \"Nächster Treffer\" [button]"],["suchen","done"]]},
+{"task": "Reiter zumachen, was ich da getippt hab, kann weg", "steps": [["editor","press ctrl+w"],["ungespeichert","press \"Verwerfen\" [button]"],["editor","done"]]},
+{"task": "Stell die Einrückung auf Leerzeichen um, vier Stück pro Tab", "steps": [["editor","press \"Ansichtsoptionen\" [button]"],["ansicht","press \"Leerzeichen\" [radio button]"],["ansicht","type into \"Leerzeichen pro Tabulator\" [spin button]"],["ansicht","done"]]},
+{"task": "such nach todo, aber nur als ganzes Wort und genau in dieser Schreibweise", "steps": [["editor","press ctrl+f"],["suchen","type into \"Suchen\" [field]"],["suchen","press \"Groß-/Kleinschreibung beachten\" [check box]"],["suchen","press \"Nur ganze Wörter\" [check box]"],["suchen","done"]]},
+{"task": "ich brauch Suchen und Ersetzen", "steps": [["suchen","done"]]},
+{"task": "Leg die Notiz über das Menü noch einmal unter dem Namen Kopie.txt auf dem Schreibtisch ab", "steps": [["editor","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Speichern unter …\" [menu item]"],["speichern_unter","type into \"Name\" [field]"],["speichern_unter","press \"Schreibtisch\" [list item]"],["speichern_unter","press \"Speichern\" [button]"],["editor","done"]]},
+{"task": "lange Zeilen sollen nicht mehr umbrechen", "steps": [["editor","press \"Ansichtsoptionen\" [button]"],["ansicht","press \"Automatischer Zeilenumbruch\" [check box]"],["ansicht","done"]]}
+]
+}

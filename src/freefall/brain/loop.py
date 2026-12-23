@@ -66,6 +66,7 @@ from ..safety.gate import (
 )
 from ..safety.acting import acting
 from ..elements import PROMPT_VALUE_CHARS, STATE_TEXT_ROLES
+from ..macros import ask_key
 from ..macros import parts as macro_parts
 from ..macros import screen_state
 from ..task_examples import render as render_examples
@@ -284,6 +285,7 @@ FIRST_TABLE_WAIT_S = 2.0
 WARM_WAIT_S = 2.0
 # How long a learned run waits for the app it opened before the model looks.
 MACRO_OPEN_WAIT_S = 3.0
+MACRO_DIALOG_WAIT_S = 1.0  # the same for a dialog to open or close
 PLAYED_BACK = "Played back the learned steps; the screen shows the same result as before"
 # A change this long after an action still counts as the app's answer to it.
 LATE_REACTION_S = 2.5
@@ -730,6 +732,10 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self._ask_of: dict[int, str] = {}  # the dialog a confirmed line answered (macros.ask_key)
+        self._named: dict[int, str] = {}  # a confirmed press #N as press "NAME", for learning it
+        self._acted = ""  # names pressed and text typed in this run
+        self._shown_before: set[str] = set()  # texts of the tables turns were planned on
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1737,7 +1743,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self._risk_context()
             plan = self._plan(cmd)
             self._focus_at.pop(id(cmd), None)  # read above, before this line was planned
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
@@ -1802,6 +1808,8 @@ class Brain:
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        el = command_element(cmd)
+        asked = el.get("dialog") if el else next(iter(sorted(self._open_dialogs())), None)
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
@@ -1840,7 +1848,7 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self._risk_context()
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
@@ -1901,6 +1909,15 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if status == "ok":
+            if asked is not None:
+                self._ask_of[len(self.confirmed)] = ask_key(asked)
+            # What was pressed or typed, without a break: 1, 2 make 12.
+            self._acted += (
+                (element_name(el) or "") if el and cmd.verb == "el_press" else str(cmd.args.get("text") or "")
+            )
+            if el and cmd.verb == "el_press" and (named := self._by_name(cmd, el)):
+                self._named[len(self.confirmed)] = named
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
@@ -2303,6 +2320,7 @@ class Brain:
             stream = replay("\n".join(part) + "\n")
         else:
             stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+            self._ask_ahead(table, frame)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2350,7 +2368,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = self._risk_context()
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
@@ -2414,6 +2432,8 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if table is not None:
+                self._shown_before |= _shown(table)
             if parser.expected and n_cmds and not rejected and table is not None:
                 self._keep_expected(parser.expected, table, ran_before, n_cmds)
             elif parser.expected and not n_cmds and not rejected and self.confirmed and table is not None:
@@ -3110,17 +3130,21 @@ class Brain:
 
     async def _macro_goes_on(self) -> bool:
         """The next part of a learned run can play: the app the last line
-        opened shows the first element it names. A slow start gets
-        MACRO_OPEN_WAIT_S; after that the model looks."""
+        opened shows the first element it names, or the dialog it answers is
+        open. A slow start gets MACRO_OPEN_WAIT_S; after that the model looks."""
         named = next((line for line in self._macro_parts[0] if line.lower().startswith('press "')), None)
-        if named is None:
+        asks = self.macros.answers(self.task, self.macro_scope)
+        due = len(self._macro) - sum(map(len, self._macro_parts))
+        want = {asks[due]} if due in asks else set()
+        by_dialog = bool(want) or due - 1 in asks
+        if named is None and not by_dialog:
             return self._macro_on_track()
         if self.elements is None or self._seq_at_mutation is None:
             return False
         # Only a table read after the `open`: the app before it may have an
         # element of the same name.
         seq = self._seq_at_mutation + 1
-        end = self.clock.now() + MACRO_OPEN_WAIT_S
+        end = self.clock.now() + (MACRO_DIALOG_WAIT_S if by_dialog else MACRO_OPEN_WAIT_S)
         while self._macro_on_track() and self.clock.now() < end:
             frame = self.ring.newest()
             if frame is not None and frame.seq >= seq:
@@ -3128,14 +3152,29 @@ class Brain:
                 if (
                     table is not None
                     and table.frame_seq >= seq
-                    and not isinstance(
-                        parse_line(named, width=frame.width, height=frame.height, elements=table),
-                        Rejected,
+                    # Exactly the dialog that was answered then, or none after it.
+                    and (not by_dialog or {ask_key(d) for d in table.dialogs()} == want)
+                    and not (
+                        named is not None
+                        and isinstance(
+                            parse_line(named, width=frame.width, height=frame.height, elements=table),
+                            Rejected,
+                        )
                     )
                 ):
                     return self._macro_on_track()
             await asyncio.sleep(0.05)
         return False
+
+    def _by_name(self, cmd: Command, el: dict) -> str | None:
+        """`press #3` as `press "NAME"` when that names the same element: the
+        number may stand for another one next time."""
+        name = element_name(el)
+        if not name or self.table is None or not cmd.raw.lower().startswith("press #"):
+            return None
+        line = f"press {quote(name)}"
+        same = parse_line(line, width=self.table.width, height=self.table.height, elements=self.table)
+        return line if not isinstance(same, Rejected) and command_element(same) == el else None
 
     async def _macro_finished(self) -> bool:
         """The learned steps all ran and show the result the model judged done
@@ -3161,19 +3200,17 @@ class Brain:
             and all(c.endswith(" (ok)") for c in done)
             and not any(text in c for c in done if c.startswith("type"))
             and not table.truncated
-            and text not in _shown(table)
-            and self._acted_on_the_numbers(done, table)
+            # A dialog hides the old result, so not only this turn's table counts.
+            and text not in self._shown_before
+            and self._acted_on_the_numbers()
         ):
             self._expected = (text, table.frame_seq)
 
-    def _acted_on_the_numbers(self, done: list[str], table) -> bool:
-        """Every number of the task was pressed or typed. Else the prediction
-        may be right about another task (8 and 5 copied from the example)."""
-        acted = ""
-        for line in done:
-            for n, quoted in re.findall(r'#(\d+)|"([^"]*)"', line):
-                acted += quoted or element_name(table.elements.get(int(n), {}) if n else {}) or ""
-        return all(n in acted for n in re.findall(r"\d+", self.task))
+    def _acted_on_the_numbers(self) -> bool:
+        """Every number of the task was pressed or typed in this run. Else the
+        prediction may be right about another task (8 and 5 copied from the
+        example)."""
+        return all(n in self._acted for n in re.findall(r"\d+", self.task))
 
     async def _expected_shown(self, expected: tuple[str, int] | None) -> bool:
         """The app now says exactly what the model said it would once its
@@ -3280,6 +3317,23 @@ class Brain:
             "Old content that was there before these actions does not count."
             f"\nActions so far: {'; '.join(self.confirmed[-8:]) or 'none'}"
         )
+
+    def _risk_context(self) -> str:
+        return f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+
+    def _ask_ahead(self, table, frame: Frame) -> None:
+        """While the model reads an open dialog, already have its buttons
+        checked: the risk check took longer than the model did."""
+        lines = []
+        if self.cfg.text_first and table is not None and not (self.cfg.dry_run or self.cfg.guide):
+            for el in table.elements.values():
+                name = element_name(el)
+                if el.get("dialog") and name and element_role(el) == "button" and el.get("enabled") is not False:
+                    lines.append(f"press {quote(name)}")
+        parsed = [parse_line(x, width=frame.width, height=frame.height, elements=table) for x in lines]
+        cmds = [c for c in parsed if not isinstance(c, Rejected)]
+        # More buttons than a question has answers: too many guesses.
+        self.gate.ask_ahead(cmds if len(cmds) <= 2 else [], frame, self._risk_context())
 
     def _open_dialogs(self) -> set[str]:
         table = getattr(self.elements, "latest", None)
@@ -3436,7 +3490,7 @@ class Brain:
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
             else None
         )
-        self._macro_parts = macro_parts(self._macro) if self._macro else []
+        self._macro_parts = macro_parts(self._macro, self.macros.answers(task, self.macro_scope)) if self._macro else []
         if self.task_examples is not None and not (self.cfg.guide or self.cfg.text_first):
             # Overlaps the wait for the first frame; turn 1 waits for it briefly.
             self._translating = asyncio.ensure_future(self._english(task))
@@ -3848,8 +3902,14 @@ class Brain:
             error=result.error,
         )
         if self.macros is not None and result.status == "done" and not (self.cfg.guide or self.cfg.dry_run):
-            lines = [c.removesuffix(" (ok)") for c in self.confirmed if c.endswith(" (ok)")]
-            lines = [line for line in lines if not line.startswith(("done", "say", "note", "task"))]
+            ran = [
+                (i, self._named.get(i) or c.removesuffix(" (ok)"))
+                for i, c in enumerate(self.confirmed)
+                if c.endswith(" (ok)")
+            ]
+            ran = [(i, line) for i, line in ran if not line.startswith(("done", "say", "note", "task"))]
+            lines = [line for _, line in ran]
+            asks = {at: self._ask_of[i] for at, (i, _) in enumerate(ran) if i in self._ask_of}
             # What appeared during the run. None after an answer (a playback
             # would not say it) or when the model did not look this time.
             appeared = frozenset()
@@ -3864,7 +3924,9 @@ class Brain:
                     self._log("macro_skipped", expected=self._missed)
                 elif result.verified_p is None and not proven and self._macro == lines:
                     pass  # a playback that finished on its own is no new evidence
-                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven):
+                elif self.macros.learn(
+                    task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven, asks=asks
+                ):
                     self._log("macro_learned", lines=len(lines))
             except OSError as exc:
                 self.print(f"macro not written: {exc}")

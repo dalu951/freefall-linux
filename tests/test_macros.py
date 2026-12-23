@@ -254,3 +254,112 @@ def test_a_result_the_model_predicted_is_trusted_after_one_run(tmp_path):
     assert not m.finished("add", "s", before, now)
     m.learn("sum", "s", ['press "="'], now - before, proven=True)
     assert m.finished("sum", "s", before, now) and not m.finished("sum", "s", before, frozenset({"20"}))
+
+
+# ---------------------------------------------------- answering a dialog
+ASK = "Really? It cannot be undone."
+
+
+class Asks:
+    """An app whose first press opens a dialog; the second answers it."""
+
+    def __init__(self, brain, dialog=ASK):
+        self.brain, self.dialog, self.seq, self.ran = brain, dialog, 0, []
+        self.store = brain.elements = ElementStore()
+        brain.executor.execute = self.execute
+        self.show("0")
+
+    async def execute(self, cmd, frame):
+        if cmd.verb not in ("done", "say"):
+            self.ran.append(cmd.as_written)
+            asyncio.get_running_loop().call_later(0.05, self.show, *[("0", self.dialog), ("19",)][len(self.ran) - 1])
+        return ExecResult(cmd, posted_t=self.brain.clock.now())
+
+    def show(self, text, dialog=None):
+        f = self.brain.ring.push(
+            Frame(b"\xff\xd8" + f"{text}{dialog}".encode(), 1280, 831, self.brain.clock.now(), display=DISPLAY)
+        )
+        rows = [label(text), dict(n=2, role="AXButton", title="=", x=4, y=60, w=80, h=14)]
+        if dialog:
+            rows = [dict(n=1, role="AXButton", title="OK", dialog=dialog, x=4, y=60, w=80, h=14)]
+        self.store.put(parse_table(dict(table=f"t{f.seq}", frame_seq=f.seq, frame=[1280, 831], elements=rows)))
+
+
+def ask_run(tmp_path, script, dialog=ASK, decider=None, **cfg):
+    decider = decider or FakeDecider({"risk": 0, "step_done": 0.95})
+    brain, provider, _, _ = make(script, decider, dry_run=False)
+    for k, v in cfg.items():
+        setattr(brain.cfg, k, v)
+    brain.macros, brain.macro_scope = Macros(tmp_path / "macros.jsonl"), "s"
+    app = Asks(brain, dialog)
+    return asyncio.run(brain.run("add it up")), provider, app
+
+
+def test_a_known_dialog_is_answered_without_the_model(tmp_path):
+    result, _, app = ask_run(tmp_path, ['press "="\n', 'press "OK"\n', 'done "ok"\n'])
+    assert result.status == "done" and app.ran == ['press "="', 'press "OK"']
+    m = Macros(tmp_path / "macros.jsonl")
+    assert list(m.answers("add it up", "s")) == [1] and ASK not in (tmp_path / "macros.jsonl").read_text()
+    result, provider, app = ask_run(tmp_path, ['done "ok"\n'])
+    assert result.status == "done" and app.ran == ['press "="', 'press "OK"']
+    # Overlapped with the judge at most, never before the dialog was answered.
+    assert all('press "OK" (ok)' in c["messages"][1].content for c in provider.calls)
+
+
+def test_another_dialog_is_never_answered_by_a_learned_run(tmp_path, monkeypatch):
+    monkeypatch.setattr("freefall.brain.loop.MACRO_DIALOG_WAIT_S", 0.2)
+    ask_run(tmp_path, ['press "="\n', 'press "OK"\n', 'done "ok"\n'])
+    _, provider, app = ask_run(tmp_path, ['say "what now"\ndone "no"\n'], dialog="Delete everything?")
+    assert app.ran == ['press "="'] and provider.calls
+
+
+def test_a_damaged_dialog_entry_drops_the_run(tmp_path):
+    m = Macros(tmp_path / "macros.jsonl")
+    assert m.learn("a", "s", ['press "="', 'press "OK"'], asks={1: "h"})
+    assert Macros(m.path).answers("a", "s") == {1: "h"}
+    assert parts(['press "="', 'press "OK"', 'press "x"'], {1: "h"}) == [['press "="'], ['press "OK"'], ['press "x"']]
+    row = json.loads(m.path.read_text())
+    for bad in ({"7": "h"}, {"x": "h"}, {"1": 3}, [1]):
+        m.path.write_text(json.dumps(row | {"asks": bad}) + "\n")
+        assert Macros(m.path).get("a", "s") is None
+
+
+def test_a_press_by_number_is_learned_by_name(tmp_path):
+    result, _, _ = ask_run(tmp_path, ['press "="\n', "press #1\n", 'done "ok"\n'])
+    assert result.status == "done"
+    assert Macros(tmp_path / "macros.jsonl").get("add it up", "s") == ['press "="', 'press "OK"']
+
+
+def test_the_predicted_result_after_a_dialog_ends_the_task_without_the_judge(tmp_path):
+    decider = FakeDecider({"risk": 0, "step_done": 0.95})
+    script = ['press "="\nexpect "19"\n', 'press "OK"\nexpect "19"\n', 'done "ok"\n']
+    result, provider, app = ask_run(tmp_path, script, decider=decider)
+    assert result.status == "done" and "19" in result.summary and app.ran == ['press "="', 'press "OK"']
+    assert len(provider.calls) == 2 and not any("step_done" in c["questions"] for c in decider.calls)
+
+
+def test_the_buttons_of_a_dialog_are_checked_once_and_ahead(tmp_path):
+    decider = FakeDecider({"risk": 0, "step_done": 0.95})
+    ask_run(tmp_path, ['press "="\n', 'press "OK"\n', 'done "ok"\n'], decider=decider, text_first=True)
+    asked = [c["text"] for c in decider.calls if c["questions"] == ["risk"] and 'button "OK" in dialog' in c["text"]]
+    assert len(asked) == 1
+
+
+def test_a_risky_answer_asked_ahead_still_asks_the_user(tmp_path):
+    from freefall.commands import parse_line
+    from freefall.safety.gate import SafetyGate
+
+    decider = FakeDecider({"risk": 3})
+    gate = SafetyGate(decider)
+    table = parse_table(TABLE | dict(elements=[dict(n=1, role="AXButton", title="OK", dialog=ASK, x=4, y=4, w=9, h=9)]))
+    cmd = parse_line('press "OK"', width=1280, height=831, elements=table)
+
+    async def go():
+        gate.ask_ahead([cmd], None, "Task: a")
+        same = await gate.assess(cmd, None, "Task: a")
+        calls = len(decider.calls)
+        other = await gate.assess(cmd, None, "Task: b")
+        return same, calls, other, len(decider.calls)
+
+    same, calls, other, after = asyncio.run(go())
+    assert same.action == other.action == "confirm" and (calls, after) == (1, 2)

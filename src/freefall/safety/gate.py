@@ -2455,6 +2455,7 @@ class SafetyGate:
         if risk_level not in RISK_LEVELS:
             raise ValueError(f"risk_level must be careful, normal or relaxed, got {risk_level!r}")
         self.risk_level = risk_level
+        self._ahead: dict[str, asyncio.Future] = {}  # risk questions already asked, by their text
         careful = risk_level == "careful"
         self.fast_path = fast_path and not careful
         self.risk_image = "always" if careful else risk_image
@@ -2873,10 +2874,27 @@ class SafetyGate:
             return None
         return f"opens {element_describe(el)}"
 
-    async def risk(
-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
-    ) -> tuple[float | None, float, str]:
-        question = q.risk(self.levels)
+    def ask_ahead(self, cmds: Iterable[Command], frame: Frame | None, context: str) -> None:
+        """Ask the decider now about lines that will probably come (the
+        buttons of an open dialog). `risk` uses an answer only for the very
+        same question, so a line is checked no less, only sooner. Drops what
+        an earlier call asked and nobody needed."""
+        for task in self._ahead.values():
+            task.cancel()
+        self._ahead = {}
+        for cmd in cmds:
+            if self.decider is None or self.rule_check(cmd) or self.always_ask(cmd, "", (), context):
+                continue
+            if not self.needs_risk_check(cmd) or self.fast_allow(cmd) or self.relaxed_allow(cmd):
+                continue
+            _, _, text, images = self._risk_question(cmd, frame, context, "", ())
+            if images:
+                continue
+            task = asyncio.ensure_future(self.decider.decide([q.risk(self.levels)], text=text, images=[]))
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())  # an unused failure is none
+            self._ahead[text] = task
+
+    def _risk_question(self, cmd, frame, context, under, targets) -> tuple[str, str, str, list]:
         # The element's role and name come from the target app: their own
         # line, marked untrusted, like the app state in step_done questions.
         what = self._describe(cmd, under, targets)
@@ -2884,6 +2902,14 @@ class SafetyGate:
         action = f"Proposed action: {cmd.raw}{target}"
         text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None and self.needs_image(cmd, what) else []
+        return what, action, text, images
+
+    async def risk(
+        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+    ) -> tuple[float | None, float, str]:
+        question = q.risk(self.levels)
+        what, action, text, images = self._risk_question(cmd, frame, context, under, targets)
+        asked = None if images else self._ahead.pop(text, None)
         t0 = time.perf_counter()
         answers = None
         backend = ""
@@ -2892,7 +2918,7 @@ class SafetyGate:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
                 async with asyncio.timeout(self.timeout_s):
-                    answers = await self.decider.decide([question], text=text, images=images)
+                    answers = await (asked or self.decider.decide([question], text=text, images=images))
                 backend = getattr(self.decider, "name", "decider")
             except MalformedDecision:
                 # It answered, with nothing usable (decide/nemotron.py): like

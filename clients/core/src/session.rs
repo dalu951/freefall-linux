@@ -25,6 +25,9 @@ use crate::transport::{Incoming, Transport};
 /// How long `open` waits for the opened app's window to become active
 /// (full screen with element tables only).
 const OPEN_ACTIVATE_WAIT: Duration = Duration::from_millis(3000);
+/// How long a wait after an action goes without looking for the brain's next
+/// commands and the user's input.
+const LISTEN_SLICE: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -676,6 +679,10 @@ impl<T: Transport> Client<T> {
         if line.is_element() {
             return self.run_element(c, &line);
         }
+        if self.cfg.mode != Mode::DryRun {
+            // A button pressed just before does its work first.
+            std::thread::sleep(self.b.ax.press_pending());
+        }
         if matches!(&line, Line::Release { key } if key == "all") {
             if self.cfg.mode == Mode::DryRun {
                 return Ok(json!({ "via": "dry-run", "planned": ["release all"] }));
@@ -767,34 +774,30 @@ impl<T: Transport> Client<T> {
     /// first: the frame after the last line shows them all (a keypad entry
     /// took a settled capture and a table read per key).
     fn capture_after_action(&mut self, serial_before: Option<u64>) -> Result<Option<Outcome>, String> {
-        const SLICE: Duration = Duration::from_millis(10);
         let mut ended: Result<Option<Ended>, String> = self.next_commands_here().map(|c| c.then_some(Ended::Commands));
-        let mut wait = |after: Option<u64>, timeout: Duration| -> Option<u64> {
-            let end = Instant::now() + timeout;
-            loop {
-                let left = end.saturating_duration_since(Instant::now());
-                if left.is_zero() || !matches!(ended, Ok(None)) {
-                    return None;
-                }
-                match after {
-                    Some(after) => {
-                        if let Some(serial) = self.b.capture.wait_frame(after, left.min(SLICE)) {
-                            return Some(serial);
-                        }
-                    }
-                    None => std::thread::sleep(left.min(SLICE)),
-                }
-                ended = match self.poll_user() {
-                    Ok(Decision::Ignore) => self.next_commands_here().map(|c| c.then_some(Ended::Commands)),
-                    Ok(_) => Ok(Some(Ended::User)),
-                    Err(e) => Err(e),
-                };
-            }
-        };
+        // Some toolkits show a button pressed at once and run its action only
+        // later: the change to wait for is the later one.
+        let pending = self.b.ax.press_pending();
+        let late = !pending.is_zero();
+        let mut serial_before = serial_before;
+        if late {
+            self.listen(&mut ended, None, pending.saturating_sub(LISTEN_SLICE));
+            serial_before = serial_before.and_then(|_| self.b.capture.frame_serial());
+        }
         let outcome = match serial_before {
-            Some(start) => settle::settle(start, Timing::default(), |a, t| wait(Some(a), t), Instant::now),
+            Some(start) => settle::settle(
+                start,
+                Timing::default(),
+                |a, t| self.listen(&mut ended, Some(a), t),
+                Instant::now,
+            ),
             None => {
-                wait(None, settle::FALLBACK_DELAY);
+                let delay = if late {
+                    LISTEN_SLICE + settle::LATE_PRESS_DELAY
+                } else {
+                    settle::FALLBACK_DELAY
+                };
+                self.listen(&mut ended, None, delay);
                 Outcome::Settled { frames: 0 }
             }
         };
@@ -812,6 +815,36 @@ impl<T: Transport> Client<T> {
             self.capture_once()?;
         }
         Ok(Some(outcome))
+    }
+
+    /// Wait for a frame newer than `after` (None: for no frame, just the time)
+    /// while hearing the brain and the user; `ended` says who ended it.
+    fn listen(
+        &mut self,
+        ended: &mut Result<Option<Ended>, String>,
+        after: Option<u64>,
+        timeout: Duration,
+    ) -> Option<u64> {
+        let end = Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || !matches!(ended, Ok(None)) {
+                return None;
+            }
+            match after {
+                Some(after) => {
+                    if let Some(serial) = self.b.capture.wait_frame(after, left.min(LISTEN_SLICE)) {
+                        return Some(serial);
+                    }
+                }
+                None => std::thread::sleep(left.min(LISTEN_SLICE)),
+            }
+            *ended = match self.poll_user() {
+                Ok(Decision::Ignore) => self.next_commands_here().map(|c| c.then_some(Ended::Commands)),
+                Ok(_) => Ok(Some(Ended::User)),
+                Err(e) => Err(e),
+            };
+        }
     }
 
     /// Whether the brain's next commands are here already (a label or other

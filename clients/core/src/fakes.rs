@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
@@ -84,6 +85,9 @@ pub struct FakeAccessibility {
     pub one_element: Rc<RefCell<bool>>,
     /// The app in front (full screen).
     pub active: Rc<RefCell<Option<TargetBinding>>>,
+    /// A press does its work this long after `act`.
+    pub press_delay: Rc<RefCell<Duration>>,
+    pressed: Option<Instant>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -94,12 +98,20 @@ impl Accessibility for FakeAccessibility {
     fn recheck(&mut self, _t: TargetBinding, e: &AxElement, _r: [f64; 4], _f: [u32; 2]) -> Option<AxElement> {
         self.one_element.borrow().then(|| e.clone())
     }
+    fn press_pending(&self) -> Duration {
+        self.pressed
+            .map(|t| self.press_delay.borrow().saturating_sub(t.elapsed()))
+            .unwrap_or_default()
+    }
     fn active_target(&mut self) -> Option<TargetBinding> {
         *self.active.borrow()
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
         self.acted.borrow_mut().push((name, action.clone()));
+        if *action == AxAction::Press {
+            self.pressed = Some(Instant::now());
+        }
         Ok(match action {
             AxAction::Press => "ax-press",
             AxAction::Focus => "ax-focus",
@@ -192,6 +204,7 @@ pub struct FakeHandles {
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub one_element: Rc<RefCell<bool>>,
     pub active: Rc<RefCell<Option<TargetBinding>>>,
+    pub press_delay: Rc<RefCell<Duration>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -222,6 +235,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_reads: ax.reads.clone(),
         one_element: ax.one_element.clone(),
         active: ax.active.clone(),
+        press_delay: ax.press_delay.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

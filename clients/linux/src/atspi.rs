@@ -200,6 +200,11 @@ pub trait Source {
     /// Action.DoAction on the first action named in `preferred`. An element
     /// with none of them is refused: action 0 could be anything.
     fn do_action(&mut self, obj: &ObjRef, preferred: &[&str]) -> Result<(), String>;
+    /// How long after `do_action` a button of this application runs its
+    /// action. Zero: before the call returns.
+    fn press_delay(&mut self, _obj: &ObjRef) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     fn grab_focus(&mut self, obj: &ObjRef) -> Result<(), String>;
     /// EditableText.InsertText at the caret (the end when there is none).
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
@@ -606,6 +611,7 @@ pub mod tests {
         pub text_reads: Vec<ObjRef>,
         pub info_reads: Vec<ObjRef>,
         pub acted: Vec<(String, ObjRef)>,
+        pub press_delay: std::time::Duration,
     }
 
     pub fn obj(bus: &str, path: &str) -> ObjRef {
@@ -807,6 +813,9 @@ pub mod tests {
         fn do_action(&mut self, o: &ObjRef, _preferred: &[&str]) -> Result<(), String> {
             self.acted.push(("press".into(), o.clone()));
             Ok(())
+        }
+        fn press_delay(&mut self, _o: &ObjRef) -> std::time::Duration {
+            self.press_delay
         }
         fn grab_focus(&mut self, o: &ObjRef) -> Result<(), String> {
             self.acted.push(("focus".into(), o.clone()));

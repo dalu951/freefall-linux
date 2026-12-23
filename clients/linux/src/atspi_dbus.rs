@@ -5,6 +5,7 @@
 //! Never run on real Linux by its author: cross-checked from macOS; the Xvfb
 //! end-to-end test exercises it against at-spi2-core and a GTK app.
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -23,6 +24,7 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const ACTION: &str = "org.a11y.atspi.Action";
+const APPLICATION: &str = "org.a11y.atspi.Application";
 const DOCUMENT: &str = "org.a11y.atspi.Document";
 /// ATSPI_COORD_TYPE_SCREEN.
 const COORD_SCREEN: u32 = 0;
@@ -32,6 +34,20 @@ const COORD_SCREEN: u32 = 0;
 const COORD_WINDOW: u32 = 1;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// A button's action after `DoAction`: GTK 4 shows it pressed for 250 ms
+/// first (gtk_widget_activate), Qt for 100 ms (animateClick). GTK 3 runs it
+/// before it answers.
+const GTK4_PRESS: Duration = Duration::from_millis(260);
+const QT_PRESS: Duration = Duration::from_millis(110);
+
+fn press_delay_of(toolkit: &str, version: &str) -> Duration {
+    match toolkit.to_lowercase().as_str() {
+        "gtk" if version.starts_with("4.") => GTK4_PRESS,
+        "qt" => QT_PRESS,
+        _ => Duration::ZERO,
+    }
+}
 
 /// Objects read at the same time: enough to hide the round trips, and far
 /// below what the accessibility bus lets one connection have open.
@@ -67,6 +83,8 @@ fn e<E: std::fmt::Display>(err: E) -> String {
 pub struct DbusSource {
     conn: Connection,
     coords: u32,
+    /// Each application's toolkit name and version, asked once.
+    toolkits: HashMap<String, (String, String)>,
 }
 
 impl DbusSource {
@@ -105,6 +123,7 @@ impl DbusSource {
         Ok(DbusSource {
             conn,
             coords: COORD_SCREEN,
+            toolkits: HashMap::new(),
         })
     }
 
@@ -204,6 +223,24 @@ impl DbusSource {
                 path: path.as_str().to_string(),
             })
             .collect())
+    }
+
+    /// Toolkit name and version of the application behind `bus`.
+    fn toolkit(&mut self, bus: &str) -> (String, String) {
+        if let Some(known) = self.toolkits.get(bus) {
+            return known.clone();
+        }
+        // GTK 4 has its root object at a path of its own.
+        let Some(app) = self.apps().unwrap_or_default().into_iter().find(|a| a.bus == bus) else {
+            return Default::default();
+        };
+        let text = |name| {
+            self.prop::<String>(&app.bus, &app.path, APPLICATION, name)
+                .unwrap_or_default()
+        };
+        let found = (text("ToolkitName"), text("Version"));
+        self.toolkits.insert(bus.to_string(), found.clone());
+        found
     }
 
     fn prop<T>(&self, dest: &str, path: &str, iface: &str, name: &str) -> Result<T, String>
@@ -309,6 +346,11 @@ impl Source for DbusSource {
         }
     }
 
+    fn press_delay(&mut self, o: &ObjRef) -> Duration {
+        let (toolkit, version) = self.toolkit(&o.bus);
+        press_delay_of(&toolkit, &version)
+    }
+
     fn grab_focus(&mut self, o: &ObjRef) -> Result<(), String> {
         let ok: bool = self.call(&o.bus, &o.path, COMPONENT, "GrabFocus", &())?;
         if ok {
@@ -332,5 +374,18 @@ impl Source for DbusSource {
         } else {
             Err("bad_command: the field refused the text".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_toolkits_that_press_late_are_waited_for() {
+        assert_eq!(press_delay_of("GTK", "4.14.5"), GTK4_PRESS);
+        assert_eq!(press_delay_of("Qt", "6.4.2"), QT_PRESS);
+        assert_eq!(press_delay_of("gtk", "3.24.41"), Duration::ZERO);
+        assert_eq!(press_delay_of("", ""), Duration::ZERO);
     }
 }

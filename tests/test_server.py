@@ -10,7 +10,7 @@ from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -50,7 +50,16 @@ async def until(ws, kind, **fields):
 
 @asynccontextmanager
 async def client(mode="dry-run", **create):
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    """A session from the app that started the brain (it proves the owner
+    token); owner_token=None: any client of a brain started by hand (no
+    owner token), which serves every local client."""
+    token = create.pop("owner_token", APP_OWNER_TOKEN)
+    hub = Hub(
+        Config(provider="fake", decider="fake", stt="fake:search"),
+        owner_token=None if token is None else APP_OWNER_TOKEN,
+    )
+    if token is not None:
+        create.update(owner_fields(token))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -135,7 +144,7 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
             # stall here until the 3 s timeout).
-            lines = ["hold cmd", "press q", "release cmd"]
+            lines = ["hold cmd", "press t", "release cmd"]  # cmd+t: cmd+q would ask (it quits)
             work = asyncio.create_task(s.call("act", lines=lines))
             for line in lines:
                 command = (await until(ws, "computer.commands"))["cmds"][0]
@@ -446,6 +455,9 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+    monkeypatch.setenv(
+        "OPENROUTER_API_KEY", "test-key"
+    )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
 
     async def run():
         async with client("background") as (ws, s):
@@ -588,7 +600,7 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message == f"Voice needs an API key for {label}. You can still type."
+            assert label in message and message.endswith("See Settings.") and len(message) <= 40
 
     asyncio.run(run())
 
@@ -613,12 +625,22 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
                 await ws.send(HEADER.pack(2, i * 1000, i + 1) + chunk)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message == (
-                "That push to talk ran past 120 s, the most Freefall transcribes at a time. "
-                "Nothing was sent. Say it in shorter parts, or type it."
-            )
+            assert message == "Over 120 s. Say it in parts."  # the detail is in brain.log
             # The next push to talk works again.
             assert not s.audio_overflow and not s.audio
 
     asyncio.run(run())
     assert sent == []
+
+
+@pytest.mark.parametrize("display", [{}, 1, {"id": True}, {"id": -1}, {"id": 2**32}])
+def test_session_create_rejects_malformed_displays(display):
+    async def run():
+        session = Session(Config())
+        try:
+            with pytest.raises(ValueError):
+                await session.create({"modes": ["dry-run"], "displays": [display]})
+        finally:
+            await session.close()
+
+    asyncio.run(run())

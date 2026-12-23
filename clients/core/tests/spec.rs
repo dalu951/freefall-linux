@@ -109,6 +109,8 @@ fn client_payloads_fit_the_spec() {
             capture: None,
             confirmations: None,
             app_notes: None,
+            owner_nonce: Some("0123456789abcdef".repeat(4)),
+            owner_proof: Some("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349".into()),
         },
     );
     // Every optional v1 field, with values from the spec's enums.
@@ -128,6 +130,8 @@ fn client_payloads_fit_the_spec() {
             capture: Some(CaptureKind::App),
             confirmations: Some(true),
             app_notes: Some(false),
+            owner_nonce: None,
+            owner_proof: None,
         },
     );
     let captures: Vec<Value> = [CaptureKind::Screen, CaptureKind::App]
@@ -157,6 +161,7 @@ fn client_payloads_fit_the_spec() {
             changed_rect: Some(vec![]),
             region: Some([0.0; 4]),
             windows: Some(1),
+            captured: Some(0.5),
         },
     );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
@@ -261,7 +266,9 @@ fn client_payloads_fit_the_spec() {
             brain: "b".into(),
             provider: None,
             decider: None,
+            stt: None,
             voice_local: Some(true),
+            owner_proof: None,
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };
@@ -275,6 +282,11 @@ fn client_payloads_fit_the_spec() {
     };
     let (els, _) = element_table(&[node], me, [10, 10]);
     keys_fit(&s, "AXElement", &els[0]);
+    let (els, _) = element_table(&dialog_tree(), me, [128, 96]);
+    assert!(els.iter().any(|e| e.dialog.is_some()));
+    for e in &els {
+        keys_fit(&s, "AXElement", e);
+    }
     keys_fit(
         &s,
         "AXElements",
@@ -360,4 +372,57 @@ fn optional_brain_events_decode() {
         parse(ev::LIVE_ACTIVITY, json!({"who": "agent", "active": true})),
         BrainEvent::LiveActivity(_)
     ));
+}
+
+/// A window with a "Delete report?" dialog, as the Windows and Linux
+/// mappings hand it to the core (owner pid 1, start time 2), in a 128x96
+/// frame (the Python brain tests' screen).
+fn dialog_tree() -> Vec<AxNode> {
+    let me = TargetBinding { pid: 1, start_time: 2 };
+    let node = |role: &str, title: &str, rect: [i64; 4], children: Vec<AxNode>| AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(me),
+        rect,
+        children,
+        ..Default::default()
+    };
+    let mut dialog = node(
+        "window",
+        "Delete report?",
+        [20, 20, 90, 60],
+        vec![
+            node(
+                "text",
+                "Report 12 will be deleted. This cannot be undone.",
+                [24, 28, 80, 8],
+                vec![],
+            ),
+            node("button", "OK", [30, 60, 24, 8], vec![]),
+            node("button", "Cancel", [60, 60, 24, 8], vec![]),
+        ],
+    );
+    dialog.dialog = true;
+    vec![node(
+        "window",
+        "Reports",
+        [0, 0, 128, 96],
+        vec![node("button", "New report", [2, 2, 30, 8], vec![]), dialog],
+    )]
+}
+
+/// The element table the Windows and Linux clients send for `dialog_tree`
+/// is the one the Python brain's tests feed the safety gate and routine
+/// replay (tests/test_gate_rust_dialog.py): the two sides agree on the
+/// `dialog` field.
+#[test]
+fn dialog_elements_match_the_shared_fixture() {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    dir.push("fixtures/dialog_elements.json");
+    let me = TargetBinding { pid: 1, start_time: 2 };
+    let (els, truncated) = element_table(&dialog_tree(), me, [128, 96]);
+    let got = json!({ "frame": [128, 96], "truncated": truncated, "elements": els });
+    let want: Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap()).unwrap();
+    assert_eq!(got, want, "regenerate {} from this test's output", dir.display());
 }

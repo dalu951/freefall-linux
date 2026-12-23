@@ -26,6 +26,86 @@ import Testing
         return e
     }
 
+    @Test func webAndDraftUseOnlyTheWorkspace() throws {
+        let opens = Opens()
+        for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),
+                                ("mailto:a@example.com?subject=Hi%20there", "draft")] {
+            let url = try #require(URL(string: address))
+            let count = opens.calls.count
+            let dry = executor(.dryRun, opens: opens).execute(.open(target: address), mapping: nil)
+            #expect(dry.ok && dry.observed["open"] == kind && opens.calls.count == count)
+            let guide = executor(.guide, opens: opens).execute(.open(target: address), mapping: nil)
+            #expect(!guide.ok && opens.calls.count == count)
+            let drive = executor(.drive, opens: opens)
+            let result = drive.execute(.open(target: address), mapping: nil)
+            #expect(result.ok && opens.calls.count == count + 1 && drive.postedCount == 0)
+            #expect(opens.calls.last?.0 == .link(url: url, browser: nil))
+            #expect(opens.calls.last?.1 == true)
+        }
+    }
+
+    @Test func backgroundLinksRouteToTheHandlerWithoutActivatingIt() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Browser.app") }
+        e.runningPID = { $0 == "/Applications/Browser.app" ? 4242 : nil }
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(e.lastPID == 4242 && opens.calls.first?.1 == false)
+    }
+
+    @Test func privateLinksRequireTheBoundBrowser() throws {
+        let opens = Opens()
+        let e = executor(.drive, target: "Test Browser", opens: opens)
+        let url = try #require(URL(string: "https://example.com"))
+        let command = Command.open(target: url.absoluteString)
+        #expect(e.execute(command, mapping: nil).error == "off_target_app")
+        let browser = URL(fileURLWithPath: "/Applications/Test Browser.app")
+        e.targetBrowser = { browser }
+        #expect(e.execute(.open(target: "mailto:a@example.com"), mapping: nil).error == "off_target_app")
+        #expect(opens.calls.isEmpty)
+        #expect(e.execute(command, mapping: nil).ok)
+        #expect(opens.calls.first?.0 == .link(url: url, browser: browser))
+    }
+
+    @Test func invalidLinksNeverReachTheWorkspace() {
+        let opens = Opens()
+        let e = executor(.drive, opens: opens)
+        for address in ["file:///tmp/test", "custom:hello", "ftp://example.com"] {
+            #expect(e.execute(.open(target: address), mapping: nil).error == "open_scheme_refused")
+        }
+        for address in ["https:///missing", "http://user@example.com", "mailto:a@example.com?attach=example",
+                        "mailto:a@example.com?subject=x%0Aheader", "https://example.com/%00"] {
+            #expect(e.execute(.open(target: address), mapping: nil).error == "open_invalid_url")
+        }
+        #expect(opens.calls.isEmpty)
+    }
+
+    /// Release-lead check (#134): only http, https and mailto reach the
+    /// workspace. Anything that names another handler, a file or a script is
+    /// refused here too, whatever the brain sent, in every acting mode.
+    @Test func mustDenySchemesNeverReachTheWorkspace() {
+        let opens = Opens()
+        let refused = [
+            "file:///Applications/Calculator.app", "FILE:///etc/passwd", "javascript:alert(1)",
+            "JavaScript:alert(document.cookie)", "data:text/html,hello", "vbscript:msgbox(1)",
+            "ssh://user@example.org", "smb://server/share", "afp://server/share", "vnc://example.org",
+            "tel:+15555550100", "facetime:someone@example.org",
+            "x-apple.systempreferences:com.apple.preference.security", "itms-apps://apps.apple.com/app/id1",
+            "vscode://file/tmp/run.sh", "shortcuts://run-shortcut?name=Anything", "terminal:ls",
+        ]
+        for mode in [InputMode.drive, .background] {
+            let e = executor(mode, opens: opens)
+            for address in refused {
+                #expect(e.execute(.open(target: address), mapping: nil).error == "open_scheme_refused", "\(address)")
+            }
+            for address in ["mailto:a@example.org?cc=b@example.org", "mailto:a@example.org,b@example.org",
+                            "https://example.org/%E2%80%AEfdp.exe", "https://user:secret@example.org"] {
+                #expect(e.execute(.open(target: address), mapping: nil).error == "open_invalid_url", "\(address)")
+            }
+        }
+        #expect(opens.calls.isEmpty)
+    }
+
     @Test func openFollowsTheMode() {
         let opens = Opens()
         // Dry-run resolves and reports, opens nothing.
@@ -61,15 +141,57 @@ import Testing
         // A folder opens in Finder and names no app to type into.
         #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
         #expect(e.lastPID == 4242)
-        // An app that is not running yet (still launching) changes nothing.
+        // An app not in the running list yet (still launching): keys wait for
+        // it and never go to the app used before (see the test below).
         e.runningPID = { _ in nil }
-        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && e.lastPID == 4242)
+        e.launchWait = 0.1
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && e.lastPID == nil)
+        #expect(e.launchingPath == "/Applications/Safari.app" && e.targetPID(at: nil) == nil)
         // Dry-run and drive never retarget this way.
         for mode in [InputMode.dryRun, .drive] {
             let other = executor(mode, opens: opens)
             other.runningPID = { _ in 4242 }
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
+    }
+
+    /// Public benchmark: "open calculator and add 2 and 2" typed into Finder.
+    /// In Background, `open` launched Calculator without bringing it forward,
+    /// and NSWorkspace's running list (updated on the main run loop) did not
+    /// show it yet when the open returned, so the `type` that followed went to
+    /// the app in front. Now the keys wait for the launched app; if it never
+    /// shows up, they are refused, never sent to another app.
+    @Test func keysAfterABackgroundLaunchWaitForThatApp() {
+        let opens = Opens()
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        e.preferAX = false
+        e.typesIntoSecureField = { false }  // not a password field (the stub pid cannot be read)
+        e.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
+        e.performOpen = { t, activate in opens.calls.append((t, activate)); return nil }
+        var looks = 0
+        e.runningPID = { path in
+            looks += 1
+            return path == "/System/Applications/Calculator.app" && looks > 3 ? 4343 : nil
+        }
+        #expect(e.execute(.open(target: "Calculator"), mapping: nil).ok)
+        #expect(opens.calls.first?.1 == false)  // Background: not brought forward
+        #expect(e.lastPID == nil && e.launchingPath == "/System/Applications/Calculator.app")
+        let typed = e.execute(.type(text: "2+2="), mapping: nil)
+        #expect(typed.ok && typed.via == "pid-events")
+        #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(4343) })
+        #expect(e.lastPID == 4343 && e.launchingPath == nil)
+
+        // Never shows up: nothing is typed anywhere.
+        let never = Executor(mode: .background, poster: RecordingPoster())
+        never.preferAX = false
+        never.launchWait = 0.1
+        never.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
+        never.performOpen = { _, _ in nil }
+        never.runningPID = { _ in nil }
+        #expect(never.execute(.open(target: "Calculator"), mapping: nil).ok)
+        let refused = never.execute(.press(keys: ["7"]), mapping: nil)
+        #expect(!refused.ok && refused.error == "no_target_app" && never.postedCount == 0)
     }
 
     /// Demo parity: "take a screenshot of just the board, now paste that under

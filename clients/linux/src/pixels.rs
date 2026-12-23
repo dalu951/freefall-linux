@@ -61,6 +61,16 @@ pub fn to_rgb(data: &[u8], width: u32, height: u32, stride: usize, f: PixelForma
     let mut out = Vec::with_capacity(w * h * 3);
     for y in 0..h {
         let row = &data[y * stride..y * stride + w * bytes];
+        // The common X11 and PipeWire layouts already have byte-sized channels.
+        // Drop the fourth byte without assembling a word and decoding three masks per pixel.
+        if f == PixelFormat::BGRX {
+            out.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
+            continue;
+        }
+        if f == PixelFormat::RGBX {
+            out.extend(row.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            continue;
+        }
         for px in row.chunks_exact(bytes) {
             let mut v = 0u32;
             for (i, b) in px.iter().enumerate() {
@@ -120,6 +130,39 @@ impl Canvas {
             self.rgb[d..d + n * 3].copy_from_slice(&src[s..s + n * 3]);
         }
         n * (y2 - y1) as usize
+    }
+
+    /// Box-average down by an integer factor so the width is at most `max_w`.
+    pub fn fit_width(self, max_w: u32) -> Canvas {
+        if self.width <= max_w || max_w == 0 {
+            return self;
+        }
+        let k = self.width.div_ceil(max_w) as usize;
+        let (w, h) = (self.width as usize / k, self.height as usize / k);
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 3];
+                for yy in 0..k {
+                    let row = (y * k + yy) * self.width as usize;
+                    for xx in 0..k {
+                        let p = (row + x * k + xx) * 3;
+                        for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
+                            *s += *v as u32;
+                        }
+                    }
+                }
+                let d = (y * w + x) * 3;
+                for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
+                    *out = (s / (k * k) as u32) as u8;
+                }
+            }
+        }
+        Canvas {
+            width: w as u32,
+            height: h as u32,
+            rgb,
+        }
     }
 
     /// Area-average down so the long edge is at most `max_edge` (aspect
@@ -230,11 +273,53 @@ pub fn max_frame_edge() -> u32 {
         .filter(|v| (320..=3840).contains(v))
         .unwrap_or(MAX_FRAME_EDGE)
 }
+/// Frames wider than this are scaled down before encoding, unless
+/// `--max-width` says otherwise (`set_frame_width`).
+pub const MAX_FRAME_WIDTH: u32 = 1920;
+
+/// The width cap this run uses: MAX_FRAME_WIDTH, or `--max-width N`. A slow
+/// model on this computer answers much sooner with smaller screenshots
+/// (public #1225). `Canvas::fit_width` scales by a whole factor, so 1280 on a
+/// 1920-wide screen sends 960 px.
+static FRAME_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(MAX_FRAME_WIDTH);
+
+pub fn frame_width() -> u32 {
+    FRAME_WIDTH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_frame_width(width: u32) {
+    FRAME_WIDTH.store(width, std::sync::atomic::Ordering::Relaxed);
+}
 pub const JPEG_QUALITY: u8 = 70;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn common_layouts_ignore_alpha_and_padding_between_rows() {
+        let data = [
+            1, 2, 3, 91, 4, 5, 6, 92, 81, 82, 83, // two pixels and three padding bytes
+            7, 8, 9, 93, 10, 11, 12, 94, // no padding after the last row
+        ];
+        for (format, expected) in [
+            (PixelFormat::BGRX, [3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]),
+            (PixelFormat::RGBX, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        ] {
+            assert_eq!(to_rgb(&data, 2, 2, 11, format).unwrap(), expected);
+            assert!(to_rgb(&data[..18], 2, 2, 11, format).is_err());
+            assert!(to_rgb(&data, 2, 2, 7, format).is_err());
+        }
+    }
+
+    #[test]
+    fn packed_bgr_keeps_its_three_byte_pixels() {
+        let bgr = PixelFormat {
+            bits_per_pixel: 24,
+            ..PixelFormat::BGRX
+        };
+        assert_eq!(to_rgb(&[1, 2, 3, 4, 5, 6], 2, 1, 6, bgr).unwrap(), [3, 2, 1, 6, 5, 4]);
+    }
 
     #[test]
     fn converts_x11_and_pipewire_layouts() {

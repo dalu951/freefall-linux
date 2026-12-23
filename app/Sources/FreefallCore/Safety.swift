@@ -7,6 +7,18 @@ public final class SessionClock: @unchecked Sendable {
     public init(startNanos: UInt64) { start = startNanos }
     public func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds &- start) / 1e9 }
     public func ms(since t: Double) -> Double { (now() - t) * 1000 }
+    /// A host-time instant (mach_absolute_time ticks, as ScreenCaptureKit's
+    /// displayTime) on this clock; nil before the clock started.
+    public func at(hostTicks: UInt64) -> Double? {
+        var tb = mach_timebase_info_data_t()
+        guard mach_timebase_info(&tb) == 0, tb.denom != 0 else { return nil }
+        let nanos = UInt64((Double(hostTicks) * Double(tb.numer) / Double(tb.denom)).rounded())
+        return at(uptimeNanos: nanos)
+    }
+    /// An uptime instant in nanoseconds (DispatchTime's) on this clock; nil before the clock started.
+    public func at(uptimeNanos: UInt64) -> Double? {
+        uptimeNanos >= start ? Double(uptimeNanos - start) / 1e9 : nil
+    }
 }
 
 /// Esc twice within `window` seconds stops everything. Pure logic.

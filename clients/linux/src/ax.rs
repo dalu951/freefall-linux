@@ -11,7 +11,8 @@ use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, Source};
 /// GTK ignores a button's second "click" action while the first one's press
 /// animation runs (GtkButton's 250 ms activate timeout): "1000" typed at
 /// 0.2 s per key came out as "100". A second press of the same object waits
-/// this long after the first.
+/// this long after the first, also with other buttons pressed in between
+/// ("19+12" came out as 9+12 or 19+2).
 const SAME_PRESS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub struct AtspiAx<S: Source> {
@@ -25,7 +26,8 @@ pub struct AtspiAx<S: Source> {
     /// wrong place of a full-screen frame. Elements then carry no position:
     /// they are pressed by name (`press #N`), never matched to a pixel click.
     pub no_positions: bool,
-    last_press: Option<(ObjRef, std::time::Instant)>,
+    /// The presses of the last `SAME_PRESS_GAP`.
+    pressed: Vec<(ObjRef, std::time::Instant)>,
     /// When the buttons pressed so far have run their actions.
     takes_effect: Option<std::time::Instant>,
 }
@@ -38,7 +40,7 @@ impl<S: Source> AtspiAx<S> {
             listed: Vec::new(),
             last_target: None,
             no_positions: false,
-            last_press: None,
+            pressed: Vec::new(),
             takes_effect: None,
         }
     }
@@ -149,9 +151,7 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         }
         match action {
             AxAction::Press => {
-                if let Some((obj, at)) = &self.last_press
-                    && *obj == found
-                {
+                if let Some((_, at)) = self.pressed.iter().rev().find(|(obj, _)| *obj == found) {
                     std::thread::sleep(SAME_PRESS_GAP.saturating_sub(at.elapsed()));
                 }
                 let r = self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press");
@@ -159,7 +159,8 @@ impl<S: Source> Accessibility for AtspiAx<S> {
                 if button && r.is_ok() {
                     self.takes_effect = Some(now + self.src.press_delay(&found));
                 }
-                self.last_press = Some((found, now));
+                self.pressed.retain(|(_, at)| at.elapsed() < SAME_PRESS_GAP);
+                self.pressed.push((found, now));
                 r
             }
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
@@ -246,6 +247,21 @@ mod tests {
         ax.act(target, &named("Name"), &AxAction::Insert("hi".into())).unwrap();
         assert!(start.elapsed() >= late / 2, "{:?}", start.elapsed());
         assert!(ax.press_pending().is_zero());
+    }
+
+    #[test]
+    fn the_same_button_waits_also_after_another_one() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let named = |n: &str| table.iter().find(|e| e.title.as_deref() == Some(n)).unwrap().clone();
+        let start = std::time::Instant::now();
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        ax.act(target, &named("Name"), &AxAction::Press).unwrap();
+        assert!(start.elapsed() < SAME_PRESS_GAP / 2, "another object does not wait");
+        ax.act(target, &named("Go"), &AxAction::Press).unwrap();
+        assert!(start.elapsed() >= SAME_PRESS_GAP, "{:?}", start.elapsed());
     }
 
     #[test]

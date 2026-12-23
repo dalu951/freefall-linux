@@ -1,6 +1,8 @@
 """Shadow next-step guesser: parsing, logging, report. No model download: a fake guesser."""
 
 import json
+import time
+from types import SimpleNamespace
 
 from freefall import next_step as ns
 
@@ -83,3 +85,36 @@ def test_off_unless_the_users_config_names_a_checkpoint():
 
     assert ns.shared(Config()) is None
     assert {"next_step_shadow", "next_step_device"} <= set(CWD_CONFIG_UNTRUSTED)
+
+
+def test_the_guesser_runs_in_its_own_process_and_ends_with_its_stdin(tmp_path):
+    from freefall.config import Config
+
+    cfg = Config(next_step_shadow=str(tmp_path / "missing.pt"), data_dir=str(tmp_path))
+    sh = ns.shared(cfg)
+    assert sh is ns.shared(cfg)
+    t0 = time.monotonic()
+    sh.observe("trage Anna ein", "formular-test", 1, USER, RESPONSE)
+    assert time.monotonic() - t0 < 0.5  # neither the start nor the load is waited for
+    while sh.child is None and time.monotonic() - t0 < 10:
+        time.sleep(0.01)
+    assert sh.child.poll() is None
+    while not sh._turns.empty() and time.monotonic() - t0 < 10:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    sh.child.stdin.close()
+    assert sh.child.wait(60) == 0
+
+
+def test_the_process_scores_each_line_it_reads(tmp_path, monkeypatch):
+    log = tmp_path / "s.jsonl"
+    shadow = ns.Shadow
+    guesser = FakeGuesser('press "Speichern" [button]')
+    monkeypatch.setattr(ns, "Shadow", lambda ckpt, path, device: shadow(ckpt, path, device, guesser=guesser))
+    monkeypatch.setattr(ns.os, "nice", lambda n: None, raising=False)
+    monkeypatch.setattr(ns.signal, "signal", lambda *a: None)
+    turn = dict(task="trage Anna ein", app="formular-test", turn=2, user=USER, response=RESPONSE)
+    lines = [json.dumps(turn).encode() + b"\n"] * 2
+    monkeypatch.setattr(ns.sys, "stdin", SimpleNamespace(buffer=lines))
+    ns._serve("unused", str(log), "cpu")
+    assert len(log.read_text().splitlines()) == 6

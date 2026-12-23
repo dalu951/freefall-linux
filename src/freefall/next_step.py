@@ -11,7 +11,8 @@ Off unless the user's own config names a checkpoint
 (`next_step_shadow = "~/.freefall/decider/run3/model.pt"`); a config file in
 a cloned repo cannot turn it on. Runs on the CPU by default so it never
 takes graphics memory from other programs (`next_step_device = "cuda"`
-to change that). Needs the `laya` extra (torch, transformers) and the Laya
+to change that), and in a process of its own: loading the model holds up
+Python for seconds, and with it the next key of a task. Needs the `laya` extra (torch, transformers) and the Laya
 checkpoint (convaiinnovations/laya, Apache-2.0, pinned revision) whose
 multilingual encoder the model was trained from; scripts/next_step/ trains it.
 
@@ -25,7 +26,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -303,10 +307,58 @@ class Shadow:
             return recs
 
 
-_shared: dict[tuple, Shadow] = {}
+class ShadowProcess:
+    """A Shadow in a process of its own, at the lowest priority. It starts
+    with the first turn and ends with this process, which holds its stdin."""
+
+    WAITING = 200  # turns kept while the model loads; more are dropped
+
+    def __init__(self, checkpoint: str, log_path: str | Path, device: str = "cpu"):
+        self.args = ["--observe", os.path.expanduser(checkpoint), str(log_path), device]
+        self._turns: queue.Queue[dict] = queue.Queue(self.WAITING)
+        self._feeder: threading.Thread | None = None
+        self.child: subprocess.Popen | None = None
+
+    def observe(self, task: str, app: str, turn: int, user: str, response: str) -> None:
+        """Hand the turn over; never waits for the guesser."""
+        if self._feeder is None:
+            self._feeder = threading.Thread(target=self._feed, name="next-step", daemon=True)
+            self._feeder.start()
+        try:
+            self._turns.put_nowait(dict(task=task, app=app, turn=turn, user=user, response=response))
+        except queue.Full:
+            pass
+
+    def _feed(self) -> None:
+        try:
+            # -P: no module from the working folder.
+            self.child = subprocess.Popen(
+                [sys.executable, "-P", "-m", "freefall.next_step", *self.args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            while True:
+                self.child.stdin.write(json.dumps(self._turns.get()).encode() + b"\n")
+                self.child.stdin.flush()
+        except OSError as exc:
+            print(f"note: next-step shadow off: {exc}", file=sys.stderr)
 
 
-def shared(cfg: Any) -> Shadow | None:
+def _serve(checkpoint: str, log_path: str, device: str) -> None:
+    """The process of a ShadowProcess: one turn per line of stdin."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is for the parent; stdin ends with it
+    if hasattr(os, "nice"):
+        os.nice(19)
+    shadow = Shadow(checkpoint, log_path, device)
+    for line in sys.stdin.buffer:
+        shadow.observe(**json.loads(line))
+
+
+_shared: dict[tuple, ShadowProcess] = {}
+
+
+def shared(cfg: Any) -> ShadowProcess | None:
     """The process's shadow guesser when the user's config names a checkpoint."""
     ckpt = getattr(cfg, "next_step_shadow", "") or ""
     if not ckpt.strip():
@@ -314,7 +366,7 @@ def shared(cfg: Any) -> Shadow | None:
     data_dir = getattr(cfg, "data_dir", "") or str(Path.home() / ".freefall")
     key = (ckpt, getattr(cfg, "next_step_device", "cpu"), data_dir)
     if key not in _shared:
-        _shared[key] = Shadow(ckpt, Path(data_dir).expanduser() / "next_step" / "shadow.jsonl", key[1])
+        _shared[key] = ShadowProcess(ckpt, Path(data_dir).expanduser() / "next_step" / "shadow.jsonl", key[1])
     return _shared[key]
 
 
@@ -332,5 +384,8 @@ def report(path: str | Path, thresholds=(0.5, 0.8, 0.9, 0.95)) -> dict:
 
 
 if __name__ == "__main__":  # python -m freefall.next_step [shadow.jsonl]
+    if sys.argv[1:2] == ["--observe"]:
+        _serve(*sys.argv[2:5])
+        sys.exit()
     p = sys.argv[1] if len(sys.argv) > 1 else str(Path.home() / ".freefall" / "next_step" / "shadow.jsonl")
     print(json.dumps(report(p), indent=2))

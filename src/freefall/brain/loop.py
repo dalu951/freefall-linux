@@ -296,6 +296,18 @@ CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
 
 # The reply ended without a word, often after thinking up to the token limit.
 NO_TEXT = "the planner returned no text"
+# The reply repeats an answer from the examples in front of the request.
+COPIED = "the planner copied an example"
+
+
+def _copied(line: str, task: str, table) -> bool:
+    """Is this first line of a reply one from TEXT_FIRST_EXAMPLES, about
+    something neither the task nor the app mentions?"""
+    quoted = re.findall(r'"([^"]+)"', line)
+    if not quoted or not any(answer.startswith(line) for _, answer in TEXT_FIRST_EXAMPLES):
+        return False
+    here = " ".join([task, *(element_name(el) or "" for el in (table.elements.values() if table else ()))]).lower()
+    return not any(words.lower() in here for words in quoted)
 
 
 def _texts(table) -> set[str]:
@@ -678,7 +690,6 @@ class Brain:
         # Where the agent-active marker goes (own_use.py reads it); None = none.
         self.data_dir = data_dir
         self._shadow_turn = None
-        self._shadow_tasks: set = set()
         self._macro: list[str] | None = None
         self._alike = False  # _macro comes from tasks with other numbers (Macros.alike)
         self._base_table: list[str] | None = None  # text-first runs: the table the prompt starts with
@@ -2350,6 +2361,8 @@ class Brain:
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if self.cfg.text_first and not (replayed or n_cmds or rejected) and _copied(p.raw, self.task, table):
+                    raise ProviderError(COPIED)
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -2509,19 +2522,9 @@ class Brain:
         if self.next_step is not None and self._shadow_turn is not None:
             s_turn, s_user = self._shadow_turn
             self._shadow_turn = None
-            # Off the critical path: the guesser scores the turn in a worker thread.
-            job = asyncio.ensure_future(
-                asyncio.to_thread(
-                    self.next_step.observe,
-                    self.task or "",
-                    (self.macro_scope.split(":") + ["", ""])[1],
-                    s_turn,
-                    s_user,
-                    "".join(text_parts),
-                )
+            self.next_step.observe(
+                self.task or "", (self.macro_scope.split(":") + ["", ""])[1], s_turn, s_user, "".join(text_parts)
             )
-            self._shadow_tasks.add(job)
-            job.add_done_callback(self._shadow_tasks.discard)
         if self.training is not None and self._train_turn is not None:
             t_turn, t_system, t_user, t_images = self._train_turn
             self._train_turn = None
@@ -3734,7 +3737,7 @@ class Brain:
             except Exception as exc:
                 # A small model that thought up to the token limit. With
                 # text_first asking again sends no screenshot a second time.
-                silent = self._model_failed and self.cfg.text_first and str(exc) == NO_TEXT
+                silent = self._model_failed and self.cfg.text_first and str(exc) in (NO_TEXT, COPIED)
                 unreadable = self._model_failed and (unreadable_reply(exc) or silent)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
@@ -3745,7 +3748,7 @@ class Brain:
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
                     self.feedback.append(
-                        "Your last reply had no command line in it. The task is the line that starts with Task. "
+                        "Your last reply had no command line for this app in it. The task is the line that starts with Task. "
                         "Write the command lines right away."
                         if silent
                         else "Your last reply could not be read by the model server. Answer in plain command "

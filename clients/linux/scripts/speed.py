@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How long a task takes from the typed request to the end, over the whole
-chain: the real client, the real brain and a real GTK window.
+chain: the real client, the real brain and a real window.
 
     python3 clients/linux/scripts/speed.py                      # stand-in model
     python3 clients/linux/scripts/speed.py --config FILE        # your own model
@@ -13,9 +13,10 @@ the models that file names, so a hosted one costs what it costs.
 
 Each task is checked against what the keypad shows at the end: a fast wrong
 answer counts as wrong. "new" tasks are sums nobody asked for before; "known"
-ones repeat one sum, which the brain learns and then plays back.
+ones are two sums asked in turn, which the brain learned and plays back;
+"again" is the last one once more, its result still on screen.
 
-Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --gtk 3), a Python
+Needs: xvfb, at-spi2-core, dbus, PyGObject with GTK 4 (or --toolkit gtk3, or qt6 with PyQt6), a Python
 with the brain installed (--python, default: this checkout's .venv) and the
 built client (--client, default: clients/target/release/freefall-linux).
 """
@@ -51,7 +52,7 @@ class StandIn(BaseHTTPRequestHandler):
     after a fixed time per request."""
 
     protocol_version = "HTTP/1.1"
-    plan_s, judge_s = 0.6, 0.4
+    plan_s, judge_s, expects = 0.6, 0.4, True
 
     def log_message(self, *a):
         pass
@@ -85,7 +86,7 @@ class StandIn(BaseHTTPRequestHandler):
             keys = ["C", *str(a), "+", *str(b), "="]
             acted = 'press "' in text.rsplit("Confirmed commands:", 1)[-1][:60]
             if not acted:
-                out = "".join(f'press "{k}"\n' for k in keys)
+                out = "press " + " ".join(f'"{k}"' for k in keys) + (f'\nexpect "{a + b}"\n' if self.expects else "\n")
             else:
                 out = 'done "ok"\n' if f'"{a + b}"' in text else "wait 300\n"
         chunk = json.dumps({"choices": [{"delta": {"content": out}}]})
@@ -141,17 +142,19 @@ class Run:
         env.update(XDG_SESSION_TYPE="x11", XDG_RUNTIME_DIR=str(run_dir))
         env.pop("AT_SPI_BUS_ADDRESS", None)
         env.update(LIBGL_ALWAYS_SOFTWARE="1", GSK_RENDERER="cairo", GTK_MODULES="gail:atk-bridge")
+        env.update(QT_QPA_PLATFORM="xcb", QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
         prop = ["org.freedesktop.DBus.Properties.Set", "org.a11y.Status", "IsEnabled", "<true>"]
         bus = ["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", *prop]
         subprocess.run(bus, env=env, check=True, stdout=subprocess.DEVNULL)
         status = self.dir / "keypad.txt"
         late = ["--late-ms", str(args.late_ms)]
         fixture = ROOT / "clients/linux/fixtures/keypad.py"
-        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--gtk", args.gtk, *late], env)
+        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--toolkit", args.toolkit, *late], env)
 
         config = args.config
         if config is None:
             StandIn.plan_s, StandIn.judge_s = args.plan_ms / 1000, args.judge_ms / 1000
+            StandIn.expects = not args.no_expect
             server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
             server.handle_error = lambda *a: None  # the brain hangs up on answers it no longer needs
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -171,13 +174,14 @@ class Run:
         client = dict(own, HOME=str(home), XDG_CONFIG_HOME=str(home / "c"), XDG_STATE_HOME=str(home / "s"))
         time.sleep(args.warm_s)
 
-        new = sums(args.new + 1)
-        tasks = [("new", t) for t in new[1:]] + [("known", new[0])] * (args.known + 2)
-        learning = 2  # the first two times it is still new to the brain
-        rows: dict[str, list[tuple[float, bool]]] = {"new": [], "learning": [], "known": []}
+        a, b, *new = sums(args.new + 2)
+        tasks = [("new", t) for t in new]
+        if args.known:
+            tasks += [("learning", a), ("learning", b)]
+            tasks += [("known", (a, b)[i % 2]) for i in range(args.known)]
+            tasks += [("again", tasks[-1][1])]
+        rows: dict[str, list[tuple[float, bool]]] = {"new": [], "learning": [], "known": [], "again": []}
         for i, (kind, (task, want)) in enumerate(tasks):
-            if kind == "known" and learning:
-                kind, learning = "learning", learning - 1
             status.write_text("")
             cmd = [args.client, "--brain", url, "--private", APP, "--mode", "background", "--yes", "--text", task]
             before = set(runs.glob("*.jsonl"))
@@ -213,7 +217,7 @@ class Run:
             elif kind == "decision":
                 names = ", ".join(f"{a['name']}={a.get('probability', a.get('score'))}" for a in r["answers"])
                 print(f"    {t:6.2f} judged {names} in {r['ms']:.0f} ms {r.get('server') or ''}")
-            elif kind in ("macro_replay", "macro_done", "early_done", "late_reaction", "run_done"):
+            elif kind in ("macro_replay", "macro_done", "early_done", "expected", "late_reaction", "run_done"):
                 print(f"    {t:6.2f} {kind} {r.get('error') or ''}")
 
 
@@ -222,9 +226,10 @@ def main() -> int:
     ap.add_argument("--config", type=Path, help="the brain's config with your own model (default: a stand-in model)")
     ap.add_argument("--plan-ms", type=float, default=600, help="stand-in model: time per plan")
     ap.add_argument("--judge-ms", type=float, default=400, help="stand-in model: time per check")
+    ap.add_argument("--no-expect", action="store_true", help="stand-in model: do not predict the result")
     ap.add_argument("--new", type=int, default=3, help="sums asked once")
     ap.add_argument("--known", type=int, default=3, help="repeats of one sum after it was learned")
-    ap.add_argument("--gtk", choices=["3", "4"], default="4")
+    ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")
     ap.add_argument("--late-ms", type=int, default=0, help="the keypad shows results this much later (a slow app)")
     ap.add_argument("--client", default=str(ROOT / "clients/target/release/freefall-linux"))
     ap.add_argument("--brain-src", type=Path, default=ROOT / "src", help="src folder of the brain to measure")

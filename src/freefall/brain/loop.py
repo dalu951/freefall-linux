@@ -65,6 +65,7 @@ from ..safety.gate import (
     presses_focus,
 )
 from ..safety.acting import acting
+from ..elements import STATE_TEXT_ROLES
 from ..macros import parts as macro_parts
 from ..macros import screen_state
 from ..task_examples import render as render_examples
@@ -73,7 +74,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, build_context_blocks, system_prompt
+from .prompt import COMMANDS_ONLY, TEXT_FIRST_EXAMPLES, build_context, build_context_blocks, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -295,6 +296,16 @@ def _texts(table) -> set[str]:
         return set()
     said = (f"{element_role(el)} {element_name(el)} {el.get('value')}" for el in table.elements.values())
     return {CLOCK_TIME.sub("", t) for t in said}
+
+
+def _shown(table) -> set[str]:
+    """Each text and each field value of a table, exactly as the app says it."""
+    out = set()
+    for el in table.elements.values():
+        if element_role(el) in STATE_TEXT_ROLES:
+            out.add((element_name(el) or "").strip())
+        out.add(str(el.get("value") or "").strip())
+    return out - {""}
 
 
 async def _drop(*tasks: asyncio.Task | None) -> None:
@@ -672,6 +683,8 @@ class Brain:
         # None = no tables here, coordinates only.
         self.elements = elements
         self.table = None  # the table shown to the model this turn
+        # The turn's `expect` line (_keep_expected) and the frame it was planned on.
+        self._expected: tuple[str, int] | None = None
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -874,7 +887,7 @@ class Brain:
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
-            self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
+            self._log("decision_error", questions=[q.name for q in questions], error=error_text(exc, limit=300))
             return None
         ms = (time.perf_counter() - t0) * 1000
         self._log(
@@ -2210,10 +2223,12 @@ class Brain:
                 f"it, write inspect 0 0 {frame.width} {frame.height} and finish the turn."
             )
             logged += "\n(text only)"
+        if self.cfg.text_first and table and not self.cfg.guide:
+            context += "\n" + COMMANDS_ONLY
         images = ([] if text_only else list(frames)) + self.extra_images
         self.extra_images = []
         prompt = self._system_prompt(bool(table))
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [*self._opening(prompt), Message("user", context)]
         if self.next_step is not None:
             self._shadow_turn = (turn, logged)
         if self.training is not None:
@@ -2334,6 +2349,7 @@ class Brain:
                 if p.verb == "done":
                     done_queued = True
 
+        self._expected, ran_before = None, len(self.confirmed)
         guard = StreamGuard()
         try:
             async for raw_chunk in stream:
@@ -2389,6 +2405,8 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if parser.expected and n_cmds and not rejected and table is not None:
+                self._keep_expected(parser.expected, table, ran_before, n_cmds)
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
@@ -2978,6 +2996,14 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
 
+    def _opening(self, prompt: str) -> list[Message]:
+        """What stands before a turn's own message, the same for every turn."""
+        out = [Message("system", prompt)]
+        if self.cfg.text_first and not self.cfg.guide:
+            for asked, answer in TEXT_FIRST_EXAMPLES:
+                out += [Message("user", asked), Message("assistant", answer)]
+        return out
+
     async def prewarm(self) -> bool:
         """Send the first turn's unchanging start (system prompt, hints and the
         element table) to the planner before the task arrives (while the user
@@ -3012,7 +3038,7 @@ class Brain:
         """Have the planner's server process this prompt start (one output
         token: a server may skip the prompt for none, NInfer does)."""
         try:
-            async for _ in self.provider.stream([Message("system", prompt), Message("user", head)], max_tokens=1):
+            async for _ in self.provider.stream([*self._opening(prompt), Message("user", head)], max_tokens=1):
                 pass
             self._warmed_head = head
             return True
@@ -3097,6 +3123,46 @@ class Brain:
         if self._macro_parts or not self._macro_on_track():
             return False
         return self.macros.finished(self.task, self.macro_scope, self._state_before, await self._screen_state())
+
+    def _keep_expected(self, text: str, table, ran: int, n_cmds: int) -> None:
+        """Keep the turn's `expect` line when it can prove the task done: every
+        line ran, one of them acted, and none typed that text itself (a field
+        showing what was typed is no result)."""
+        done = self.confirmed[ran:]
+        if (
+            self.cfg.early_done_threshold is not None
+            and not self.cfg.dry_run
+            and self._turn_mutated
+            and not self._turn_verbs <= {"open", "wait", "say", "note"}
+            and not self._refused_turn
+            and not self._stroke_capped
+            and not self._repeats_typing()
+            and len(done) == n_cmds
+            and all(c.endswith(" (ok)") for c in done)
+            and not any(text in c for c in done if c.startswith("type"))
+            and not table.truncated
+            and text not in _shown(table)
+        ):
+            self._expected = (text, table.frame_seq)
+
+    async def _expected_shown(self, expected: tuple[str, int] | None) -> bool:
+        """The app now says exactly what the model said it would once its
+        lines finish the task, and did not before them: the prediction came
+        true on screen, so nobody has to be asked. Anything else goes to the
+        judge as before."""
+        frame = self.ring.newest()
+        if (
+            expected is None
+            or frame is None
+            or self._frames_held_now()
+            or self.killswitch.stopped
+            or self.interrupted.is_set()
+            or self._app_check()
+        ):
+            return False
+        text, seq = expected
+        now = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+        return now is not None and not now.truncated and now.frame_seq > seq and text in _shown(now)
 
     async def _macro_result_stands(self) -> bool:
         """A playback ended on the very screen it began with, the learned
@@ -3350,6 +3416,7 @@ class Brain:
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         overtaken = False  # this turn was already planned again after a late reaction
+        proven = False  # the screen showed the result the model predicted
         played = False  # the last turn played a learned run to its end
         plays_on = True  # the next part of a learned run may play
         while turn < self.cfg.max_turns:
@@ -3398,6 +3465,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
                 early_view = self._view()
             early_p = None
+            expected = self._expected
             acted_before = (self._turn_mutated, self._refused_turn, self._turn_verbs, self._stroke_capped)
             watch_late = (
                 self._turn_mutated
@@ -3462,6 +3530,11 @@ class Brain:
                     result.status, result.summary = "done", PLAYED_BACK
                     self._log("macro_done", lines=len(self._macro))
                     break
+                if await self._expected_shown(expected):
+                    result.status, result.summary, proven = "done", f"the app shows {expected[0]!r}, as expected", True
+                    self._log("expected", turn=turn, late=True)
+                    break
+                self._expected = expected
                 overtaken = True
                 self._turn_mutated, self._refused_turn, self._turn_verbs, self._stroke_capped = acted_before
                 self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
@@ -3656,6 +3729,14 @@ class Brain:
             if playing and self._macro_parts:
                 # False: the model takes over from what is on screen.
                 plays_on = await self._macro_goes_on()
+            elif not playing and not unchanged and await self._expected_shown(self._expected):
+                result.status, result.summary, proven = (
+                    "done",
+                    f"the app shows {self._expected[0]!r}, as expected",
+                    True,
+                )
+                self._log("expected", turn=turn, late=False)
+                break
             elif playing and not unchanged and await self._macro_finished():
                 result.status, result.summary = "done", PLAYED_BACK
                 self._log("macro_done", lines=len(self._macro))
@@ -3700,12 +3781,12 @@ class Brain:
             # What appeared during the run. None after an answer (a playback
             # would not say it) or when the model did not look this time.
             appeared = frozenset()
-            if self._state_before is not None and not self.said and result.verified_p is not None:
+            if self._state_before is not None and not self.said and (proven or result.verified_p is not None):
                 appeared = (await self._screen_state() or frozenset()) - self._state_before
             try:
-                if result.verified_p is None and self._macro == lines:
+                if result.verified_p is None and not proven and self._macro == lines:
                     pass  # a playback that finished on its own is no new evidence
-                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said)):
+                elif self.macros.learn(task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven):
                     self._log("macro_learned", lines=len(lines))
             except OSError as exc:
                 self.print(f"macro not written: {exc}")

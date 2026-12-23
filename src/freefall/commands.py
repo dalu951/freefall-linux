@@ -676,13 +676,17 @@ MESSAGE_TO = re.compile(r"(self|user)\s*(?:<\|message\|>|$)")
 # The same model with its markup lost on the way: the first command sticks to
 # the sentence before it (`I clear it first.press "C"`).
 STUCK_COMMAND = re.compile(
-    r"""^([^"]*[.!?:\u2026])((?:press|type|click|double|drag|scroll|hold|focus|open|inspect)\s+(?:["#]|\d).*)$""", re.S
+    r"""^([^"]*[.!?:\u2026])((?:press|type|click|double|drag|scroll|hold|focus|open|inspect|expect)\s+(?:["#]|\d).*)$""",
+    re.S,
 )
 
 # `press "1" "2" "+"`: several named elements in one line, pressed in order.
 PRESS_LIST = re.compile(r"""\s*(?:[-*]\s+)?press((?:\s+"[^"]+"){2,})\s*$""", re.I)
 # The same line still being written: every name before the last quote is whole.
 PRESS_LIST_BEGUN = re.compile(r"""(\s*press)((?:\s+"[^"]+")+)(\s+"[^"]*)$""", re.I)
+# `expect "31"`: what the screen will say once the lines before it worked. It
+# is a note for the brain, never sent or run.
+EXPECT = re.compile(r"""\s*(?:[-*]\s+)?expect\s+("[^"]+")\s*$""", re.I)
 _THOUGHT = re.compile(r"<\|start\|>\s*assistant\s+to=self\b.*?(?:<\|(?:eom|eot)\|>|$)", re.S)
 _ADDRESS = re.compile(r"<\|start\|>\s*assistant\b(?:\s+to=user\b)?")
 
@@ -711,6 +715,7 @@ class LineParser:
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
     in_tool_call: bool = False
+    expected: str | None = None  # the text of an `expect` line after the last command
     in_thought: bool = False  # inside a message the model wrote to itself
 
     def _drop_header(self, line: str) -> str:
@@ -792,6 +797,9 @@ class LineParser:
 
     def _line(self, line: str) -> list[Parsed]:
         line = self._after_sentence(self._drop_template(self._drop_header(line)))
+        if self.elements and (m := EXPECT.match(line)):
+            self.expected = _unquote(m[1]).strip()
+            return []
         if m := PRESS_LIST.match(line):
             return self._presses(m[1])
         stripped = line.strip()
@@ -816,6 +824,7 @@ class LineParser:
                 self.prose.append(stripped)
             return []
         self.count += 1
+        self.expected = None  # said about the lines before this one
         return [p]
 
 

@@ -2,24 +2,26 @@
 """A small keypad for clients/linux/scripts/speed.py: a real GTK window whose
 result label is written to a file, so a run can be checked, not just timed.
 
-    keypad.py STATUS_FILE [--gtk 3|4] [--late-ms N]
+    keypad.py STATUS_FILE [--toolkit gtk4|gtk3|qt6] [--late-ms N]
 """
 
 import argparse
 
-import gi
-
 ap = argparse.ArgumentParser()
 ap.add_argument("status")
-ap.add_argument("--gtk", choices=["3", "4"], default="4")
+ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")
 ap.add_argument("--late-ms", type=int, default=0, help="= shows its result this much later (a slow app)")
 args = ap.parse_args()
-gi.require_version("Gtk", f"{args.gtk}.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+QT = args.toolkit == "qt6"
+if QT:
+    from PyQt6 import QtCore, QtWidgets
+else:
+    import gi
 
+    gi.require_version("Gtk", f"{args.toolkit[-1]}.0")
+    from gi.repository import GLib, Gtk
 NAME = "freefall-keypad"
 KEYS = "789+456-123*C0="
-GLib.set_prgname(NAME)
 entry = ""
 
 
@@ -37,7 +39,7 @@ def total(text: str) -> str:
 
 
 def show(label, text: str) -> None:
-    label.set_label(text)
+    label.setText(text) if QT else label.set_label(text)
     with open(args.status, "w") as f:
         f.write(text)
 
@@ -49,7 +51,8 @@ def press(label, key: str) -> None:
     elif key == "=":
         entry = total(entry)
         if args.late_ms:
-            GLib.timeout_add(args.late_ms, lambda: show(label, entry))
+            after = QtCore.QTimer.singleShot if QT else GLib.timeout_add
+            after(args.late_ms, lambda: show(label, entry))
             return
     else:
         entry += key
@@ -59,7 +62,7 @@ def press(label, key: str) -> None:
 def fill(window) -> None:
     box, grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL), Gtk.Grid()
     label = Gtk.Label(label="0")
-    if args.gtk == "4":
+    if args.toolkit == "gtk4":
         window.set_child(box)
         box.append(label)
         box.append(grid)
@@ -74,7 +77,27 @@ def fill(window) -> None:
     show(label, "0")
 
 
-if args.gtk == "4":
+def qt_window():
+    window = QtWidgets.QWidget(windowTitle="Keypad")
+    grid = QtWidgets.QGridLayout(window)
+    label = QtWidgets.QLabel("0")
+    grid.addWidget(label, 0, 0, 1, 4)
+    for i, key in enumerate(KEYS):
+        button = QtWidgets.QPushButton(key)
+        button.clicked.connect(lambda _on, k=key: press(label, k))
+        grid.addWidget(button, 1 + i // 4, i % 4)
+    window.resize(400, 500)
+    show(label, "0")
+    return window
+
+
+if QT:
+    app = QtWidgets.QApplication([NAME])
+    window = qt_window()
+    window.show()
+    app.exec()
+elif args.toolkit == "gtk4":
+    GLib.set_prgname(NAME)
     app = Gtk.Application(application_id="ai.freefall.keypad")
 
     def activate(app):
@@ -85,6 +108,7 @@ if args.gtk == "4":
     app.connect("activate", activate)
     app.run(None)
 else:
+    GLib.set_prgname(NAME)
     window = Gtk.Window(title="Keypad", default_width=400, default_height=500)
     window.connect("destroy", Gtk.main_quit)
     fill(window)

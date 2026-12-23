@@ -21,6 +21,8 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// So many listings show no window on screen (not repainted yet).
+    pub unpainted: Rc<RefCell<u32>>,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            unpainted: Rc::new(RefCell::new(0)),
         }
     }
 }
@@ -59,7 +62,13 @@ impl Capture for FakeCapture {
         ])
     }
     fn windows(&self) -> Vec<WindowInfo> {
-        self.windows.clone()
+        let mut windows = self.windows.clone();
+        let mut left = self.unpainted.borrow_mut();
+        if *left > 0 {
+            *left -= 1;
+            windows.iter_mut().for_each(|w| w.on_screen = false);
+        }
+        windows
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
@@ -186,6 +195,7 @@ impl ProcessProbe for FakeProbe {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
+    pub unpainted: Rc<RefCell<u32>>,
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
@@ -217,6 +227,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        unpainted: capture.unpainted.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

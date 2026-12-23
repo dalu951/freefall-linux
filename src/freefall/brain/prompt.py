@@ -188,6 +188,7 @@ TEXT_FIRST_EXAMPLES = (
 )
 COMMANDS_ONLY = (
     "Reply with the command lines only, no sentence before them. "
+    "If an old entry on the screen would mix with yours, clear it first. "
     "If you know the text the app will show at the end, the last line is its expect line."
 )
 

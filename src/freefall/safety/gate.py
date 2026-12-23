@@ -86,6 +86,7 @@ import math
 import re
 import time
 import unicodedata
+from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable, Iterable, Sequence
 
@@ -2456,6 +2457,7 @@ class SafetyGate:
             raise ValueError(f"risk_level must be careful, normal or relaxed, got {risk_level!r}")
         self.risk_level = risk_level
         self._ahead: dict[str, asyncio.Future] = {}  # risk questions already asked, by their text
+        self.asked: deque[str] = deque(maxlen=50)  # the last questions without a screenshot
         careful = risk_level == "careful"
         self.fast_path = fast_path and not careful
         self.risk_image = "always" if careful else risk_image
@@ -2888,8 +2890,13 @@ class SafetyGate:
             if not self.needs_risk_check(cmd) or self.fast_allow(cmd) or self.relaxed_allow(cmd):
                 continue
             _, _, text, images = self._risk_question(cmd, frame, context, "", ())
-            if images:
-                continue
+            if not images:
+                self.ask_text_ahead(text)
+
+    def ask_text_ahead(self, text: str) -> None:
+        """The same for one question in its exact words (a learned run asks
+        what its last run did)."""
+        if self.decider is not None and text not in self._ahead:
             task = asyncio.ensure_future(self.decider.decide([q.risk(self.levels)], text=text, images=[]))
             task.add_done_callback(lambda t: t.cancelled() or t.exception())  # an unused failure is none
             self._ahead[text] = task
@@ -2910,6 +2917,8 @@ class SafetyGate:
         question = q.risk(self.levels)
         what, action, text, images = self._risk_question(cmd, frame, context, under, targets)
         asked = None if images else self._ahead.pop(text, None)
+        if not images:
+            self.asked.append(text)
         t0 = time.perf_counter()
         answers = None
         backend = ""

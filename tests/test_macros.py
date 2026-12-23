@@ -363,3 +363,45 @@ def test_a_risky_answer_asked_ahead_still_asks_the_user(tmp_path):
 
     same, calls, other, after = asyncio.run(go())
     assert same.action == other.action == "confirm" and (calls, after) == (1, 2)
+
+
+def test_a_learned_dialog_is_checked_before_it_opens(tmp_path):
+    path, apps, risks = tmp_path / "macros.jsonl", [], []
+
+    class Decider(FakeDecider):
+        async def decide(self, questions, *, text="", **kw):
+            if questions[0].name == "risk":
+                risks.append((len(apps), len(apps[-1].ran), "in dialog" in text))
+            return await super().decide(questions, text=text, **kw)
+
+    for _ in range(2):
+        decider = Decider({"risk": 0, "step_done": 0.95})
+        brain, _, _, _ = make(['press "="\n', 'press "OK"\n', 'done "ok"\n'], decider, dry_run=False)
+        brain.macros, brain.macro_scope = Macros(path), "s"  # as the server does for each task
+        apps.append(Asks(brain))
+        asyncio.run(brain.run("add it up"))
+        assert apps[-1].ran == ['press "="', 'press "OK"']
+    # Once per run: with the dialog open the first time, before any press the second.
+    assert risks == [(1, 1, True), (2, 0, True)]
+    assert ASK not in path.read_text()
+
+
+def test_a_try_that_went_wrong_is_not_learned(tmp_path):
+    brain, _, _, _ = make("", dry_run=False)
+
+    def kept(names, turns, missed, answers=(), task="add 8 and 5"):
+        lines = [f'press "{n}"' for n in names]
+        brain.task, brain._turn_starts, brain._missed_in = task, turns, set(missed)
+        brain.confirmed, brain._ask_of = lines, dict.fromkeys(answers, "h")
+        return "".join(names[i] for i, _ in brain._without_detours(list(enumerate(lines))))
+
+    twice = "8+5=C8+5="
+    assert kept(twice, [0, 4], [0]) == "C8+5="
+    assert kept("o" + twice, [0, 1, 5], [1]) == "oC8+5="  # what came before stays
+    assert kept(twice, [0, 4], []) == twice  # the first one worked: both were meant
+    assert kept("8+5=C8+", [0, 4], [0]) == "8+5=C8+"  # the second was not all of it
+    assert kept(twice, [0, 4], [0], task="add them") == twice
+    # Each try had its dialog (k): the wrong try goes with its answer.
+    assert kept("8+5=kC8+5=k", [0, 4, 5, 10], [0, 1, 2], answers=[4, 10]) == "C8+5=k"
+    assert kept("8+5=k", [0, 4], [0], answers=[4]) == "8+5=k"
+    assert kept("8+5=xC8+5=", [0, 4, 5], [0]) == "8+5=xC8+5="  # x answered no dialog

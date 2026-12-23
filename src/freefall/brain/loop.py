@@ -66,9 +66,9 @@ from ..safety.gate import (
 )
 from ..safety.acting import acting
 from ..elements import PROMPT_VALUE_CHARS, STATE_TEXT_ROLES
-from ..macros import ask_key
+from ..macros import MAX_MACROS, ask_key
 from ..macros import parts as macro_parts
-from ..macros import screen_state
+from ..macros import screen_state, task_key
 from ..task_examples import render as render_examples
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -2318,6 +2318,11 @@ class Brain:
             part = self._macro_parts.pop(0)
             self._log("macro_replay", lines=len(part))
             stream = replay("\n".join(part) + "\n")
+            if turn == 1:
+                # The dialog is still to come: ask now what was asked about it
+                # last time. Counts only if the very same question comes up.
+                for text in self.macros.questions.get(task_key(self.task, self.macro_scope), []):
+                    self.gate.ask_text_ahead(text)
         else:
             stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
             self._ask_ahead(table, frame)
@@ -3128,6 +3133,29 @@ class Brain:
             and not self._app_check()
         )
 
+    def _without_detours(self, ran: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        """The run's lines (index in `confirmed`, line) without a try that
+        went wrong (old entry not cleared, say): a turn that did all of the
+        task but did not show what it predicted, when a later turn did all of
+        it again. The answers to dialogs in between belong to the wrong try.
+        A playback that shows anything else goes to the model as always."""
+        numbers = re.findall(r"\d+", self.task)
+        turns = [*self._turn_starts, len(self.confirmed)]
+        spans = [[x for x in ran if a <= x[0] < b] for a, b in zip(turns, turns[1:])]
+
+        def whole(span: list[tuple[int, str]]) -> bool:
+            said = "".join("".join(re.findall(r'"([^"]*)"', line)) for _, line in span)
+            only = all(line.lower().startswith(("press ", "type ")) for _, line in span)
+            return bool(numbers) and only and all(n in said for n in numbers)
+
+        good = max((n for n, span in enumerate(spans) if whole(span)), default=0)
+        first = next((n for n in range(good) if whole(spans[n]) and n in self._missed_in), good)
+        between = [x for span in spans[first:good] if not whole(span) for x in span]
+        if any(i not in self._ask_of for i, _ in between):
+            return ran  # something else happened there: keep all of it
+        cut = {i for span in spans[first:good] for i, _ in span}
+        return [x for x in ran if x[0] not in cut]
+
     async def _macro_goes_on(self) -> bool:
         """The next part of a learned run can play: the app the last line
         opened shows the first element it names, or the dialog it answers is
@@ -3485,6 +3513,9 @@ class Brain:
         self._translating = None
         self._base_table = None
         self._state_before = None
+        self._turn_starts: list[int] = []  # the length of `confirmed` as each turn began
+        self._missed_in: set[int] = set()  # the turns whose prediction did not come true
+        self.gate.asked.clear()
         self._macro = (
             self.macros.get(task, self.macro_scope)
             if self.macros is not None and not (self.cfg.guide or self.cfg.dry_run)
@@ -3547,6 +3578,8 @@ class Brain:
                 self._dialogs = self._open_dialogs()  # the task may be about this one
             if self._expected is not None:
                 self._missed = self._expected[0]
+                self._missed_in.add(len(self._turn_starts) - 1)
+            self._turn_starts.append(len(self.confirmed))
             if (
                 self._turn_mutated
                 # What the last turn expected to see is not there: not the end,
@@ -3908,6 +3941,7 @@ class Brain:
                 if c.endswith(" (ok)")
             ]
             ran = [(i, line) for i, line in ran if not line.startswith(("done", "say", "note", "task"))]
+            ran = self._without_detours(ran)
             lines = [line for _, line in ran]
             asks = {at: self._ask_of[i] for at, (i, _) in enumerate(ran) if i in self._ask_of}
             # What appeared during the run. None after an answer (a playback
@@ -3928,6 +3962,12 @@ class Brain:
                     task, self.macro_scope, lines, appeared, spoken=bool(self.said), proven=proven, asks=asks
                 ):
                     self._log("macro_learned", lines=len(lines))
+                    if asks:
+                        if len(self.macros.questions) >= MAX_MACROS:
+                            self.macros.questions.clear()
+                        self.macros.questions[task_key(task, self.macro_scope)] = [
+                            text for text in self.gate.asked if " in dialog " in text
+                        ][:5]
             except OSError as exc:
                 self.print(f"macro not written: {exc}")
         if self.training is not None:

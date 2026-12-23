@@ -6,7 +6,7 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
-use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, SAME_PRESS_GAP, Source};
+use crate::atspi::{self, Listed, ObjRef, PRESS_ACTIONS, SAME_PRESS_GAP, SharedFront, Source};
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
@@ -23,6 +23,8 @@ pub struct AtspiAx<S: Source> {
     pressed: Vec<(ObjRef, std::time::Instant)>,
     /// When the buttons pressed so far have run their actions.
     takes_effect: Option<std::time::Instant>,
+    /// Which window the frames show, when they show one only.
+    pub front: Option<SharedFront>,
 }
 
 impl<S: Source> AtspiAx<S> {
@@ -35,13 +37,22 @@ impl<S: Source> AtspiAx<S> {
             no_positions: false,
             pressed: Vec::new(),
             takes_effect: None,
+            front: None,
         }
     }
 }
 
 impl<S: Source> Accessibility for AtspiAx<S> {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (mut roots, mut listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        let leave_out = self.front.as_ref().map(|f| f.borrow().others.clone());
+        let (mut roots, mut listed) = atspi::read_tree(
+            &mut self.src,
+            target,
+            self.probe.as_ref(),
+            region,
+            frame,
+            &leave_out.unwrap_or_default(),
+        )?;
         if self.no_positions {
             fn clear(n: &mut AxNode) {
                 n.rect = [0, 0, 0, 0];
@@ -141,6 +152,9 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         let button = matches!(action, AxAction::Press) && element.role == "button";
         if !button {
             std::thread::sleep(self.press_pending());
+        }
+        if let Some(front) = &self.front {
+            front.borrow_mut().acted = Some(std::time::Instant::now());
         }
         match action {
             AxAction::Press => {

@@ -2,7 +2,7 @@
 """A small keypad for clients/linux/scripts/speed.py: a real GTK window whose
 result label is written to a file, so a run can be checked, not just timed.
 
-    keypad.py STATUS_FILE [--toolkit gtk4|gtk3|qt6] [--late-ms N]
+    keypad.py STATUS_FILE [--toolkit gtk4|gtk3|qt6] [--late-ms N] [--ask TITLE]
 """
 
 import argparse
@@ -11,6 +11,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("status")
 ap.add_argument("--toolkit", choices=["gtk4", "gtk3", "qt6"], default="gtk4")
 ap.add_argument("--late-ms", type=int, default=0, help="= shows its result this much later (a slow app)")
+ap.add_argument("--ask", metavar="TITLE", help="= first asks in a dialog with this title ('' for none)")
 args = ap.parse_args()
 QT = args.toolkit == "qt6"
 if QT:
@@ -44,11 +45,35 @@ def show(label, text: str) -> None:
         f.write(text)
 
 
+def ask(label) -> None:
+    """The result comes only after OK in a window of its own."""
+    parent = label.window() if QT else label.get_root() if args.toolkit == "gtk4" else label.get_toplevel()
+    if QT:
+        dialog = QtWidgets.QDialog(parent, windowTitle=args.ask, modal=True)
+        button = QtWidgets.QPushButton("OK")
+        QtWidgets.QVBoxLayout(dialog).addWidget(button)
+        button.clicked.connect(lambda: (dialog.close(), press(label, "OK")))
+        dialog.show()
+        return
+    dialog = Gtk.Window(title=args.ask, transient_for=parent, modal=True, default_width=220, default_height=90)
+    button = Gtk.Button(label="OK")
+    button.connect("clicked", lambda _b: (dialog.destroy(), press(label, "OK")))
+    if args.toolkit == "gtk4":
+        dialog.set_child(button)
+        dialog.present()
+    else:
+        dialog.add(button)
+        dialog.show_all()
+
+
 def press(label, key: str) -> None:
     global entry
+    if key == "=" and args.ask is not None:
+        ask(label)
+        return
     if key == "C":
         entry = ""
-    elif key == "=":
+    elif key in ("=", "OK"):
         entry = total(entry)
         if args.late_ms:
             after = QtCore.QTimer.singleShot if QT else GLib.timeout_add

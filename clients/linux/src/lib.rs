@@ -433,11 +433,11 @@ mod linux {
 
     /// The target's window through the compositor's own capture protocols,
     /// or None (then the portal is used).
-    fn window_capture(target: TargetBinding) -> Option<wl_window::WindowCapture> {
+    fn window_capture(target: TargetBinding, front: atspi::SharedFront) -> Option<wl_window::WindowCapture> {
         let wl = wl_window::WindowCapturer::connect().ok()?;
         let mut src = atspi_dbus::DbusSource::connect().ok()?;
-        let titles = Box::new(move || atspi::window_titles(&mut src, target, &ProcProbe));
-        Some(wl_window::WindowCapture::new(wl, target, titles))
+        let windows = Box::new(move || atspi::own_windows(&mut src, target, &ProcProbe));
+        Some(wl_window::WindowCapture::new(wl, target, windows, front))
     }
 
     /// Last stop path on Wayland: a desktop shortcut (COSMIC) that runs
@@ -530,7 +530,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi, no_positions),
+                        ax: ax_backend(atspi, no_positions, None),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -552,8 +552,9 @@ mod linux {
                 // through the compositor when it offers that (COSMIC). No
                 // portal dialog, and the window may stay behind others, so
                 // Background mode works while the user uses another app.
+                let front = atspi::SharedFront::default();
                 if let (Some(t), false) = (target, mode == Mode::Drive)
-                    && let Some(capture) = window_capture(t)
+                    && let Some(capture) = window_capture(t, front.clone())
                 {
                     let started = monitor_or_fallback(
                         mode,
@@ -573,7 +574,7 @@ mod linux {
                     return Ok(Real {
                         backends: Backends {
                             capture: Box::new(capture),
-                            ax: ax_backend(atspi, false),
+                            ax: ax_backend(atspi, false, Some(front)),
                             input: Box::new(input::ElementsOnly),
                             probe: Box::new(ProcProbe),
                         },
@@ -612,7 +613,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi, no_positions),
+                        ax: ax_backend(atspi, no_positions, None),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -626,11 +627,16 @@ mod linux {
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, no_positions: bool) -> Box<dyn Accessibility> {
+    fn ax_backend(
+        atspi: Option<atspi_dbus::DbusSource>,
+        no_positions: bool,
+        front: Option<atspi::SharedFront>,
+    ) -> Box<dyn Accessibility> {
         match atspi {
             Some(src) => {
                 let mut ax = ax::AtspiAx::new(src, Box::new(ProcProbe));
                 ax.no_positions = no_positions;
+                ax.front = front;
                 Box::new(ax)
             }
             None => Box::new(NoAccessibility),

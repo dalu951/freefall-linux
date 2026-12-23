@@ -17,6 +17,7 @@ use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 
+use crate::atspi::{ObjRef, OwnWindow, SharedFront};
 use crate::pixels::{self, Canvas};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
@@ -48,6 +49,23 @@ pub struct Toplevel {
 pub fn pick<'a>(toplevels: &'a [Toplevel], titles: &[String]) -> Option<&'a Toplevel> {
     let wanted: Vec<&str> = titles.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
     let mut hits = toplevels.iter().filter(|t| wanted.contains(&t.title.trim()));
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+const NO_WINDOW: &str = "no_target_window: no single window of the app to capture";
+
+/// The one window without a title of its own that belongs to the app, for a
+/// dialog that has none. Toolkits fill the gaps in different ways: GTK 4 gives
+/// it the app's name as app id, Qt as title. `app_id` is that of a window of
+/// the app found by its title. None when there are two.
+fn untitled<'a>(toplevels: &'a [Toplevel], app_id: Option<&str>, app: &str) -> Option<&'a Toplevel> {
+    let app_id = app_id.filter(|a| !a.is_empty())?;
+    let app = app.trim();
+    let mut hits = toplevels.iter().filter(|t| match t.title.trim() {
+        "" => t.app_id == app_id || (!app.is_empty() && t.app_id == app),
+        title => title == app && t.app_id == app_id,
+    });
     let first = hits.next()?;
     hits.next().is_none().then_some(first)
 }
@@ -560,7 +578,10 @@ delegate_noop!(State: ignore source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(State: ignore source_mgr_v1::ExtForeignToplevelImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore copy_mgr_v1::ExtImageCopyCaptureManagerV1);
 
-/// Private-mode capture of the target's one window, behind others or not.
+type OwnWindows = Box<dyn FnMut() -> Vec<OwnWindow>>;
+
+/// Private-mode capture of one window of the target, behind others or not.
+/// With several, [`Front`](crate::atspi::Front) says which.
 /// The window is its own display at 0,0 (like a portal window stream), so
 /// AT-SPI's window-relative positions on Wayland land on the frame.
 ///
@@ -571,8 +592,16 @@ delegate_noop!(State: ignore copy_mgr_v1::ExtImageCopyCaptureManagerV1);
 pub struct WindowCapture {
     wl: std::cell::RefCell<WindowCapturer>,
     target: TargetBinding,
-    /// The target process's own window titles (AT-SPI), read on every grab.
-    titles: std::cell::RefCell<Box<dyn FnMut() -> Vec<String>>>,
+    /// The target process's own windows (AT-SPI), read on every grab.
+    windows: std::cell::RefCell<OwnWindows>,
+    front: SharedFront,
+    /// Compositor ids of the windows found so far. Afterwards their titles may
+    /// change or repeat (a browser loading a page).
+    ids: std::cell::RefCell<HashMap<ObjRef, String>>,
+    /// The app id of the target's windows, once one was found by its title.
+    app_id: std::cell::RefCell<Option<String>>,
+    /// The picture `refresh` took, for the `grab` that follows.
+    fresh: std::cell::RefCell<Option<(u32, u32, Vec<u8>)>>,
     size: std::cell::Cell<Option<(u32, u32)>>,
     /// The window's id and its watch, once somebody asked for redraws.
     watch: std::cell::RefCell<Option<(String, Watch)>>,
@@ -584,11 +613,15 @@ pub struct WindowCapture {
 const POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl WindowCapture {
-    pub fn new(wl: WindowCapturer, target: TargetBinding, titles: Box<dyn FnMut() -> Vec<String>>) -> Self {
+    pub fn new(wl: WindowCapturer, target: TargetBinding, windows: OwnWindows, front: SharedFront) -> Self {
         let c = WindowCapture {
             wl: std::cell::RefCell::new(wl),
             target,
-            titles: std::cell::RefCell::new(titles),
+            windows: std::cell::RefCell::new(windows),
+            front,
+            ids: Default::default(),
+            app_id: Default::default(),
+            fresh: Default::default(),
             size: std::cell::Cell::new(None),
             watch: std::cell::RefCell::new(None),
             redrawn: std::cell::Cell::new(0),
@@ -599,17 +632,63 @@ impl WindowCapture {
         c
     }
 
-    /// The id of the target's one window.
+    /// The id of the target's window to work in.
     fn window(&self) -> Result<String, String> {
-        let titles = (self.titles.borrow_mut())();
+        let windows = (self.windows.borrow_mut())();
         let tops = self.wl.borrow_mut().toplevels();
-        pick(&tops, &titles)
-            .map(|t| t.identifier.clone())
-            .ok_or("no_target_window: no single window of the app to capture".into())
+        let mut front = self.front.borrow_mut();
+        let mut app_id = self.app_id.borrow_mut();
+        let mut ids = self.ids.borrow_mut();
+        let mut wanted = front.choose(&windows).ok_or(NO_WINDOW)?;
+        if let Some(id) = ids.get(&wanted.obj)
+            && tops.iter().any(|t| t.identifier == *id)
+        {
+            return Ok(id.clone());
+        }
+        let shown: Vec<String> = tops.iter().map(|t| t.identifier.clone()).collect();
+        // A window already known to be another one of the app's is not it.
+        let tops: Vec<Toplevel> = tops
+            .into_iter()
+            .filter(|t| !ids.values().any(|id| *id == t.identifier))
+            .collect();
+        let top = match pick(&tops, std::slice::from_ref(&wanted.title)) {
+            Some(t) => t,
+            None => match untitled(&tops, app_id.as_deref(), &wanted.app).filter(|_| wanted.title.trim().is_empty()) {
+                Some(t) => t,
+                None => {
+                    // Not on screen yet, or its title names two windows: the
+                    // only one that can be told apart, if there is one.
+                    let missing = wanted.obj;
+                    let known = windows
+                        .iter()
+                        .find_map(|w| Some((w, ids.get(&w.obj)?)))
+                        .filter(|(_, id)| shown.contains(id));
+                    if let Some((w, id)) = known {
+                        front.instead(&windows, &missing, w);
+                        return Ok(id.clone());
+                    }
+                    let titles: Vec<String> = windows.iter().map(|w| w.title.clone()).collect();
+                    let t = pick(&tops, &titles).ok_or(NO_WINDOW)?;
+                    let w = windows.iter().find(|w| w.title.trim() == t.title.trim());
+                    wanted = w.ok_or(NO_WINDOW)?.clone();
+                    front.instead(&windows, &missing, &wanted);
+                    t
+                }
+            },
+        };
+        if !top.title.trim().is_empty() {
+            *app_id = Some(top.app_id.clone());
+        }
+        ids.retain(|obj, _| windows.iter().any(|w| w.obj == *obj));
+        ids.insert(wanted.obj, top.identifier.clone());
+        Ok(top.identifier.clone())
     }
 
     fn grab_rgb(&self) -> Result<(u32, u32, Vec<u8>), String> {
         let id = self.window()?;
+        if self.watch.borrow().as_ref().is_some_and(|(watched, _)| *watched != id) {
+            self.wl.borrow_mut().state.toplevels_changed = true; // watch this one
+        }
         let (w, h, rgb) = self.wl.borrow_mut().capture(&id)?;
         self.size.set(Some((w, h)));
         Ok((w, h, rgb))
@@ -656,6 +735,12 @@ impl WindowCapture {
 }
 
 impl Capture for WindowCapture {
+    fn refresh(&mut self) {
+        // The window's size is known only from its picture, and the session
+        // places the elements by it: a dialog is smaller than its app.
+        *self.fresh.borrow_mut() = self.grab_rgb().ok();
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         let (w, h) = self.size.get().unwrap_or((1280, 720));
         vec![DisplayInfo {
@@ -723,7 +808,8 @@ impl Capture for WindowCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let (w, h, rgb) = self.grab_rgb()?;
+        let fresh = self.fresh.borrow_mut().take();
+        let (w, h, rgb) = fresh.map_or_else(|| self.grab_rgb(), Ok)?;
         let canvas = Canvas {
             width: w,
             height: h,
@@ -757,6 +843,20 @@ mod tests {
         let px = [1, 2, 3, 255];
         assert_eq!(to_rgb(&px, XRGB8888), [3, 2, 1]);
         assert_eq!(to_rgb(&px, XBGR8888), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_window_without_a_title_needs_the_apps_own_id() {
+        let id = |all: &[Toplevel], app_id, app| untitled(all, app_id, app).map(|t| t.identifier.clone());
+        let mut all = vec![t("Calc", "1"), t("", "2")];
+        assert_eq!(id(&all, Some("x"), "calc").as_deref(), Some("2"));
+        assert_eq!(id(&all, Some("org.calc"), "x").as_deref(), Some("2"), "GTK 4");
+        assert_eq!(id(&all, Some("y"), "calc"), None);
+        assert_eq!(id(&all, None, "x"), None);
+        all.push(t(" ", "3"));
+        assert_eq!(id(&all, Some("x"), "calc"), None);
+        let qt = [t("Calc", "1"), t("calc", "2")];
+        assert_eq!(id(&qt, Some("x"), "calc").as_deref(), Some("2"), "Qt");
     }
 
     #[test]

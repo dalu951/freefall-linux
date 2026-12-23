@@ -412,8 +412,8 @@ class WireSink(Executor):
 
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
-# unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# unknown still stops the task, and so does every refusal in Drive mode but
+# `no_press`, where the real pointer and keyboard are in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
@@ -429,6 +429,14 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+}
+
+# Also in Drive mode: the client found nothing to press and touched nothing,
+# and a click by position still goes through the gate like any other.
+NO_PRESS = {
+    "drive": "the app offers no way to press that element directly. Click it by its position.",
+    "background": "the app offers no way to press that element in Background mode. Reach the goal another way, or "
+    "tell the user with say that Drive mode can click it.",
 }
 
 
@@ -457,6 +465,8 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
+    if isinstance(error, str) and error.split(":")[0].strip() == "no_press":
+        return NO_PRESS["drive" if mode == "drive" else "background"]
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())

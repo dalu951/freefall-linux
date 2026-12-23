@@ -447,3 +447,10 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_an_element_the_app_lets_nobody_press_is_no_reason_to_stop():
+    error = "no_press: the app offers no way to press this element"
+    assert "Click it by its position" in recoverable(error, "drive")
+    assert "Drive mode" in recoverable(error, "background")
+    assert recoverable("bad_command: no_press", "drive") is None

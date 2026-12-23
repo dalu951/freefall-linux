@@ -13,6 +13,9 @@ again finishes without the model. The result is what appeared on screen during
 the run (texts and field values that were not there before), kept as hashes, so
 no app content is stored. Anything missing, extra, or there before the playback
 started, and the model looks as before.
+
+A line that answered a dialog keeps a hash of the dialog's text. It plays back
+only while exactly that dialog is open: an OK is never given to another question.
 """
 
 from __future__ import annotations
@@ -56,12 +59,20 @@ def portable(lines: list[str]) -> bool:
     return 0 < len(lines) <= MAX_LINES and all(PORTABLE.fullmatch(line.strip()) for line in lines)
 
 
-def parts(lines: list[str]) -> list[list[str]]:
+def ask_key(dialog: str) -> str:
+    return hashlib.sha256(dialog.encode()).hexdigest()[:24]
+
+
+def parts(lines: list[str], asks: dict[int, str] | None = None) -> list[list[str]]:
     """The lines to play back together. A new part starts after an `open`:
     what follows is meant for the app it opens, and an element's name can only
-    be found once that app is on screen."""
+    be found once that app is on screen. So it does where a dialog opened or
+    closed. asks: the dialog each line answered (`ask_key`), by line."""
+    asks = asks or {}
     out: list[list[str]] = [[]]
     for i, line in enumerate(lines):
+        if out[-1] and asks.get(i) != asks.get(i - 1):
+            out.append([])
         out[-1].append(line)
         if line.lower().startswith("open ") and i + 1 < len(lines):
             out.append([])
@@ -87,6 +98,19 @@ def _hashes(v) -> frozenset[str]:
     return frozenset(v) if ok else frozenset()
 
 
+def _asks(v, lines: list[str]) -> dict[int, str] | None:
+    """The stored dialogs by line; None when damaged."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict) or not all(isinstance(h, str) for h in v.values()):
+        return None
+    try:
+        out = {int(i): h for i, h in v.items()}
+    except ValueError:
+        return None
+    return out if all(0 <= i < len(lines) for i in out) else None
+
+
 class Macros:
     def __init__(self, path: Path):
         self.path = path
@@ -97,13 +121,19 @@ class Macros:
         # Tasks whose run also told the user something. The steps alone are not
         # all of it: the model must still speak.
         self.spoken: set[str] = set()
+        self.asks: dict[str, dict[int, str]] = {}  # the dialog each line answered (`ask_key`)
         try:
             with path.open(encoding="utf-8") as f:
                 for line in f:
                     try:
                         row = json.loads(line)
                         if isinstance(row.get("key"), str) and portable(row.get("lines") or []):
+                            asks = _asks(row.get("asks"), row["lines"])
+                            if asks is None:
+                                continue  # the steps alone would answer any dialog
                             self.items[row["key"]] = list(row["lines"])
+                            if asks:
+                                self.asks[row["key"]] = asks
                             if row.get("spoken") is True:
                                 self.spoken.add(row["key"])
                             elif (result := _hashes(row.get("result"))) and type(row.get("seen")) is int:
@@ -119,6 +149,9 @@ class Macros:
 
     def get(self, task: str, scope: str) -> list[str] | None:
         return self.items.get(task_key(task, scope))
+
+    def answers(self, task: str, scope: str) -> dict[int, str]:
+        return self.asks.get(task_key(task, scope), {})
 
     def speaks(self, task: str, scope: str) -> bool:
         return task_key(task, scope) in self.spoken
@@ -147,17 +180,20 @@ class Macros:
         result: Iterable[str] = (),
         spoken: bool = False,
         proven: bool = False,
+        asks: dict[int, str] | None = None,
     ) -> bool:
         """Keep a run the model judged done; False when its lines are not
         portable. result: what appeared on screen during it (`screen_state`);
         spoken: it also told the user something; proven: the result is what the
-        model had predicted, which counts like TRUSTED_AFTER judged runs."""
+        model had predicted, which counts like TRUSTED_AFTER judged runs;
+        asks: the dialog each line answered (`ask_key`), by line."""
+        asks = asks or {}
         lines = [line.strip() for line in lines if line.strip()]
         if not portable(lines):
             return False
         key = task_key(task, scope)
         result = frozenset(result)
-        same = self.items.get(key) == lines
+        same = self.items.get(key) == lines and self.asks.get(key, {}) == asks
         spoken = spoken or (same and key in self.spoken)
         if spoken or len(result) > MAX_RESULT:
             result = frozenset()
@@ -170,6 +206,9 @@ class Macros:
         self.items[key] = lines
         self.results.pop(key, None)
         self.spoken.discard(key)
+        self.asks.pop(key, None)
+        if asks:
+            self.asks[key] = asks
         if spoken:
             self.spoken.add(key)
         if result:
@@ -182,6 +221,8 @@ class Macros:
                 row = {"key": k, "lines": v}
                 if k in self.spoken:
                     row["spoken"] = True
+                if k in self.asks:
+                    row["asks"] = self.asks[k]
                 if k in self.results:
                     row["result"], row["seen"] = sorted(self.results[k][0]), self.results[k][1]
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")

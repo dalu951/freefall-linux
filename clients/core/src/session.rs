@@ -34,6 +34,14 @@ const LISTEN_SLICE: Duration = Duration::from_millis(10);
 /// so a frame somebody waits for is tried again for this long.
 const REPAINT_WAIT: Duration = Duration::from_millis(400);
 const REPAINT_POLL: Duration = Duration::from_millis(15);
+/// An app may react only after the settled frame went out (a page that loads,
+/// a slow calculation). For this long after an action a redraw is looked for
+/// and shown to the brain at once, instead of at the next regular frame.
+const LATE_LOOK: Duration = Duration::from_millis(1500);
+/// How often it is looked for.
+const LATE_LOOK_POLL: Duration = Duration::from_millis(30);
+/// No more such frames than this per action: a video is not a reaction.
+const LATE_LOOKS: u32 = 3;
 /// How often a working session sends a frame nobody asked for.
 const FRAME_EVERY: Duration = Duration::from_secs(1);
 /// The same just after an `open`: an app fills its window bit by bit, and the
@@ -41,6 +49,14 @@ const FRAME_EVERY: Duration = Duration::from_secs(1);
 const FRAME_EVERY_OPENING: Duration = Duration::from_millis(200);
 /// How long after an `open` its app counts as starting.
 const OPENING: Duration = Duration::from_secs(3);
+
+/// See [`LATE_LOOK`].
+struct LateLook {
+    /// `Capture::redraws` when the last frame was taken.
+    seen: u64,
+    until: Instant,
+    left: u32,
+}
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -189,6 +205,8 @@ pub struct Client<T: Transport> {
     /// from before that input. A `done` or a refused line after it must not
     /// lose the frame.
     unshown: Option<Option<u64>>,
+    /// Watching for a late reaction to the last action.
+    late: Option<LateLook>,
     /// When the last `open` ran.
     opened: Option<Instant>,
     /// Commands not finished yet, the running one first.
@@ -256,6 +274,7 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             stash: VecDeque::new(),
             unshown: None,
+            late: None,
             opened: None,
             refusals: Vec::new(),
         }
@@ -532,13 +551,22 @@ impl<T: Transport> Client<T> {
         self.expire_confirm()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        let timeout = if self.late.is_some() {
+            timeout.min(LATE_LOOK_POLL)
+        } else {
+            timeout
+        };
         let next = match self.stash.pop_front() {
             Some(m) => Some(m),
             None => self.t.recv(timeout)?,
         };
         let text = match next {
             // Only when nothing has arrived: a stop already sent comes first.
-            None => return self.run_queue().map(|_| None),
+            None => {
+                self.run_queue()?;
+                self.look_again()?;
+                return Ok(None);
+            }
             Some(Incoming::Binary(b)) => {
                 self.on_binary(&b);
                 return Ok(None);
@@ -563,6 +591,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.late = None;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -570,6 +599,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                self.late = None; // this batch gets its own frame
                 // Read before anything runs, so the first frame after it counts.
                 let serial_before = self.b.capture.frame_serial();
                 let results_before = self.results.len();
@@ -859,9 +889,56 @@ impl<T: Transport> Client<T> {
         }
         self.unshown = None;
         if !self.stopped {
+            // Read before the frame: what is drawn during it counts as late.
+            let seen = self.b.capture.redraws();
             self.capture_awaited()?;
+            self.late = seen.map(|seen| LateLook {
+                seen,
+                until: Instant::now() + LATE_LOOK,
+                left: LATE_LOOKS,
+            });
         }
         Ok(Some(outcome))
+    }
+
+    /// The app drew something after the settled frame: once it is quiet
+    /// again, send that too ([`LATE_LOOK`]). Commands and the user come
+    /// first, as in `capture_after_action`.
+    fn look_again(&mut self) -> Result<(), String> {
+        let Some(LateLook { seen, until, left }) = self.late.take() else {
+            return Ok(());
+        };
+        let Some(mut now) = self.b.capture.redraws() else {
+            return Ok(());
+        };
+        if self.stopped || left == 0 || Instant::now() >= until {
+            return Ok(());
+        }
+        if now == seen {
+            self.late = Some(LateLook { seen, until, left });
+            return Ok(());
+        }
+        let begun = Instant::now();
+        let mut ended = Ok(None);
+        loop {
+            self.listen(&mut ended, None, settle::QUIET);
+            if !matches!(ended, Ok(None)) {
+                return ended.map(|_| ());
+            }
+            let newest = self.b.capture.redraws().unwrap_or(now);
+            if newest == now || begun.elapsed() >= settle::SETTLE_CAP {
+                now = newest;
+                break;
+            }
+            now = newest;
+        }
+        self.capture_once()?;
+        self.late = Some(LateLook {
+            seen: now,
+            until,
+            left: left - 1,
+        });
+        Ok(())
     }
 
     /// Wait for a frame newer than `after` (None: for no frame, just the time)

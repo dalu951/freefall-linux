@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import statistics
@@ -46,7 +47,8 @@ def sums(n: int) -> list[tuple[str, str]]:
 
 
 class StandIn(BaseHTTPRequestHandler):
-    """Plans the sum and judges it done, after a fixed time per request."""
+    """Plans the sum, and judges it done once the keypad shows the result,
+    after a fixed time per request."""
 
     protocol_version = "HTTP/1.1"
     plan_s, judge_s = 0.6, 0.4
@@ -69,25 +71,29 @@ class StandIn(BaseHTTPRequestHandler):
         q = json.loads(self.rfile.read(int(self.headers["content-length"])))
         content = q["messages"][-1]["content"]
         text = content if isinstance(content, str) else content[-1]["text"]
+        a, b = map(int, (re.findall(r"add (\d+) and (\d+)", text) or [(0, 0)])[-1])
         if q.get("max_tokens") == 1:
             out = "ok"  # a prompt sent ahead
         elif text.startswith("{"):
             time.sleep(self.judge_s)
+            p = 0.95 if f'"{a + b}"' in json.loads(text)["text"] else 0.05
             asked = json.loads(text).get("questions")
             # A yes/no question alone is answered with the number itself.
-            out = json.dumps({"answers": [self.judge(x) for x in asked]}) if asked else "0.95"
+            out = json.dumps({"answers": [self.judge(x, p) for x in asked]}) if asked else str(p)
         else:
             time.sleep(self.plan_s)
-            a, b = text.rsplit("add ", 1)[1].split()[0:3:2]
-            keys = ["C", *a, "+", *b.strip('".,'), "="]
-            done = 'press "' in text.rsplit("Confirmed commands:", 1)[-1][:60]
-            out = 'done "ok"\n' if done else "".join(f'press "{k}"\n' for k in keys)
+            keys = ["C", *str(a), "+", *str(b), "="]
+            acted = 'press "' in text.rsplit("Confirmed commands:", 1)[-1][:60]
+            if not acted:
+                out = "".join(f'press "{k}"\n' for k in keys)
+            else:
+                out = 'done "ok"\n' if f'"{a + b}"' in text else "wait 300\n"
         chunk = json.dumps({"choices": [{"delta": {"content": out}}]})
         self.reply(f"data: {chunk}\n\ndata: [DONE]\n\n", "text/event-stream")
 
     @staticmethod
-    def judge(q: dict) -> dict:
-        value = {"predicate": ("probability", 0.95), "score": ("score", 0)}.get(q["type"])
+    def judge(q: dict, p: float) -> dict:
+        value = {"predicate": ("probability", p), "score": ("score", 0)}.get(q["type"])
         key, v = value or ("choice", q["options"][0])
         return {"name": q["name"], "type": q["type"], key: v}
 
@@ -133,8 +139,9 @@ class Run:
         bus = ["gdbus", "call", "--session", "-d", "org.a11y.Bus", "-o", "/org/a11y/bus", "-m", *prop]
         subprocess.run(bus, env=env, check=True, stdout=subprocess.DEVNULL)
         status = self.dir / "keypad.txt"
+        late = ["--late-ms", str(args.late_ms)]
         fixture = ROOT / "clients/linux/fixtures/keypad.py"
-        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--gtk", args.gtk], env)
+        self.start("keypad", [args.fixture_python, str(fixture), str(status), "--gtk", args.gtk, *late], env)
 
         config = args.config
         if config is None:
@@ -200,7 +207,7 @@ class Run:
             elif kind == "decision":
                 names = ", ".join(f"{a['name']}={a.get('probability', a.get('score'))}" for a in r["answers"])
                 print(f"    {t:6.2f} judged {names} in {r['ms']:.0f} ms {r.get('server') or ''}")
-            elif kind in ("macro_replay", "macro_done", "early_done", "run_done"):
+            elif kind in ("macro_replay", "macro_done", "early_done", "late_reaction", "run_done"):
                 print(f"    {t:6.2f} {kind} {r.get('error') or ''}")
 
 
@@ -212,6 +219,7 @@ def main() -> int:
     ap.add_argument("--new", type=int, default=3, help="sums asked once")
     ap.add_argument("--known", type=int, default=3, help="repeats of one sum after it was learned")
     ap.add_argument("--gtk", choices=["3", "4"], default="4")
+    ap.add_argument("--late-ms", type=int, default=0, help="the keypad shows results this much later (a slow app)")
     ap.add_argument("--client", default=str(ROOT / "clients/target/release/freefall-linux"))
     ap.add_argument("--brain-src", type=Path, default=ROOT / "src", help="src folder of the brain to measure")
     ap.add_argument("--python", default=str(ROOT / ".venv/bin/python"), help="Python with the brain installed")

@@ -2,7 +2,7 @@
 """A small keypad for clients/linux/scripts/speed.py: a real GTK window whose
 result label is written to a file, so a run can be checked, not just timed.
 
-    keypad.py STATUS_FILE [--gtk 3|4]
+    keypad.py STATUS_FILE [--gtk 3|4] [--late-ms N]
 """
 
 import argparse
@@ -12,6 +12,7 @@ import gi
 ap = argparse.ArgumentParser()
 ap.add_argument("status")
 ap.add_argument("--gtk", choices=["3", "4"], default="4")
+ap.add_argument("--late-ms", type=int, default=0, help="= shows its result this much later (a slow app)")
 args = ap.parse_args()
 gi.require_version("Gtk", f"{args.gtk}.0")
 from gi.repository import GLib, Gtk  # noqa: E402
@@ -47,6 +48,9 @@ def press(label, key: str) -> None:
         entry = ""
     elif key == "=":
         entry = total(entry)
+        if args.late_ms:
+            GLib.timeout_add(args.late_ms, lambda: show(label, entry))
+            return
     else:
         entry += key
     show(label, entry or "0")

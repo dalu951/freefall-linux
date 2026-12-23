@@ -40,6 +40,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_names,
+    element_role,
     element_describe,
     parse_line,
     quote,
@@ -281,6 +282,26 @@ FIRST_TABLE_WAIT_S = 2.0
 WARM_WAIT_S = 2.0
 # How long a learned run waits for the app it opened before the model looks.
 MACRO_OPEN_WAIT_S = 3.0
+PLAYED_BACK = "Played back the learned steps; the screen shows the same result as before"
+# A change this long after an action still counts as the app's answer to it.
+LATE_REACTION_S = 2.5
+CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}(:\d{2})?\b")
+
+
+def _texts(table) -> set[str]:
+    """What the elements say, times of day and playing times left out."""
+    if table is None:
+        return set()
+    said = (f"{element_role(el)} {element_name(el)} {el.get('value')}" for el in table.elements.values())
+    return {CLOCK_TIME.sub("", t) for t in said}
+
+
+async def _drop(*tasks: asyncio.Task | None) -> None:
+    """Cancel tasks nobody waits for any more, and see them end."""
+    running = [t for t in tasks if t is not None]
+    for t in running:
+        t.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -715,6 +736,7 @@ class Brain:
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
+        self._table_read = asyncio.Event()  # the running turn has its element table
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
@@ -2117,6 +2139,7 @@ class Brain:
         else:
             self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
         self._table_for = frame.seq
+        self._table_read.set()
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -3075,6 +3098,38 @@ class Brain:
             return False
         return self.macros.finished(self.task, self.macro_scope, self._state_before, await self._screen_state())
 
+    async def _late_reaction(self) -> None:
+        """Returns when the app shows something new in answer to the last
+        action after this turn was already asked for: it reacted later than
+        the screen the turn is planned on. A clock ticking on is none."""
+        await self._table_read.wait()
+        seen = _texts(self.table)
+        end = (self._last_dispatch_t or 0.0) + LATE_REACTION_S
+        while (left := end - self.clock.now()) > 0:
+            table = self.elements.latest
+            if self.table is not None and _texts(table) - seen:
+                return
+            try:
+                async with asyncio.timeout(left):  # not wait_for: see tests/test_no_wait_for.py
+                    await self.elements.next_table(table)
+            except TimeoutError:
+                break
+        await asyncio.Event().wait()  # too late for a reaction: never
+
+    async def _overtaken(self, late: asyncio.Task | None, first: asyncio.Task) -> bool:
+        """Wait for `first`, or until the app reacts late while nothing of
+        this turn has gone out yet: True, and the turn is planned again."""
+        if late is None:
+            return False
+        await asyncio.wait({late, first}, return_when=asyncio.FIRST_COMPLETED)
+        return (
+            not first.done()
+            and self._turn_commands == 0
+            and self._done_summary is None
+            and not self.killswitch.stopped
+            and not self.interrupted.is_set()
+        )
+
     def _view(self) -> tuple:
         """What a judge sees now: the picture and the element table."""
         frame = self.ring.newest()
@@ -3089,6 +3144,11 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
+        if self.elements is not None:
+            # The client sends the table just after its frame. Without it the
+            # judge got a screenshot to read instead, which takes a
+            # local model longer and says less than the text.
+            await self.elements.wait_for(frame.seq, frame.width, frame.height)
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete. "
@@ -3277,6 +3337,8 @@ class Brain:
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
+        overtaken = False  # this turn was already planned again after a late reaction
+        played = False  # the last turn played a learned run to its end
         plays_on = True  # the next part of a learned run may play
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -3324,6 +3386,15 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
                 early_view = self._view()
             early_p = None
+            acted_before = (self._turn_mutated, self._refused_turn, self._turn_verbs, self._stroke_capped)
+            watch_late = (
+                self._turn_mutated
+                and not overtaken
+                and not self._macro_parts
+                and self.elements is not None
+                and not self.cfg.dry_run
+                and not self.cfg.guide
+            )
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -3342,26 +3413,49 @@ class Brain:
             # again after a model blip gets them back.
             playing = bool(self._macro_parts)
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            self._table_read.clear()
             turn_task = asyncio.create_task(self._turn(turn))
-            if early is not None:
-                try:
-                    p = await early
-                except BaseException:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    raise
-                early_p = p
-                if p is not None and p >= self.cfg.early_done_threshold:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    self._hold = None
-                    self._log("early_done", turn=turn, p=p)
-                    result.status, result.verified_p = "done", p
-                    result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
-                    break
-                self._hold.set()
+            late = asyncio.create_task(self._late_reaction()) if watch_late else None
+            again = early_done = False
+            try:
+                if early is not None:
+                    again = await self._overtaken(late, early)
+                    if not again:
+                        early_p = await early
+                        early_done = early_p is not None and early_p >= self.cfg.early_done_threshold
+                        if not early_done:
+                            self._hold.set()
+                            self._hold = None
+                if not again and not early_done:
+                    again = await self._overtaken(late, turn_task)
+            except BaseException:
+                await _drop(late, early, turn_task)
+                raise
+            await _drop(late)
+            if again or early_done:
+                await _drop(early, turn_task)
                 self._hold = None
+            if early_done:
+                self._log("early_done", turn=turn, p=early_p)
+                result.status, result.verified_p = "done", early_p
+                result.summary = f"verified complete by step_done (p={early_p:.2f}) without another planner turn"
+                turn -= 1  # that planner turn was abandoned before it acted
+                break
+            if again:
+                # Nothing of this turn went out: ask again, once, about the
+                # screen as it is now instead of acting on an outdated one.
+                self._log("late_reaction", turn=turn)
+                turn -= 1
+                if played and await self._macro_finished():
+                    result.status, result.summary = "done", PLAYED_BACK
+                    self._log("macro_done", lines=len(self._macro))
+                    break
+                overtaken = True
+                self._turn_mutated, self._refused_turn, self._turn_verbs, self._stroke_capped = acted_before
+                self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
+                self.extra_images = images_before + self.extra_images
+                continue
+            overtaken = played = False
             try:
                 n, stopped = await turn_task
             except Exception as exc:
@@ -3548,10 +3642,11 @@ class Brain:
                 # False: the model takes over from what is on screen.
                 plays_on = await self._macro_goes_on()
             elif playing and not unchanged and await self._macro_finished():
-                result.status = "done"
-                result.summary = "Played back the learned steps; the screen shows the same result as before"
+                result.status, result.summary = "done", PLAYED_BACK
                 self._log("macro_done", lines=len(self._macro))
                 break
+            else:
+                played = playing
             if self._after_repeat(changes0, result):
                 break
         if self.interrupted.is_set():

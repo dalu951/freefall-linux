@@ -6,7 +6,7 @@
 //! (`cargo check --target x86_64-unknown-linux-gnu`); the Xvfb end-to-end test
 //! (`clients/linux/scripts/e2e.sh`) exercises it on a Linux runner.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -426,6 +426,8 @@ pub struct X11Capture {
     redirected: RefCell<HashMap<Window, (u32, Window)>>,
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
+    /// Damage reports of the target's frames so far.
+    redraws: Cell<u64>,
     private_ok: bool,
 }
 
@@ -453,6 +455,7 @@ impl X11Capture {
             target,
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
+            redraws: Cell::new(0),
             private_ok,
         })
     }
@@ -530,6 +533,7 @@ impl X11Capture {
             let mut paint = self.paint.borrow_mut();
             match event {
                 Event::DamageNotify(d) => {
+                    self.redraws.set(self.redraws.get() + 1);
                     paint.on_damage(
                         d.drawable,
                         d.damage,
@@ -706,6 +710,23 @@ impl Capture for X11Capture {
         });
         let paint = self.paint.borrow();
         windows::private_infos(&owned, self.target, |frame| tracked && paint.painted(frame))
+    }
+
+    fn redraws(&self) -> Option<u64> {
+        // Only the target's frames are watched (Private mode).
+        self.target?;
+        self.pump().ok()?;
+        // Delta reports name only what is new to the Damage object: empty it,
+        // so the same label drawn again is reported again. Not before the
+        // window is painted, which those first reports add up to.
+        let paint = self.paint.borrow();
+        for (frame, (damage, _)) in self.redirected.borrow().iter() {
+            if paint.painted(*frame) {
+                let _ = self.x.conn.damage_subtract(*damage, x11rb::NONE, x11rb::NONE);
+            }
+        }
+        self.x.conn.flush().ok()?;
+        Some(self.redraws.get())
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {

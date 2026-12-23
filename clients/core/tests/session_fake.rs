@@ -1300,3 +1300,50 @@ fn a_press_that_works_late_is_waited_for_before_the_frame_and_the_next_key() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_late_reaction_is_shown_at_once() {
+    let (mut c, mut brain, h) = drive_session();
+    let idle = |c: &mut Client<MemTransport>, ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            c.pump(T).unwrap();
+        }
+    };
+    *h.redraws.borrow_mut() = Some(5);
+    command_and_frame(&mut brain, &mut c, json!([cmd("c1", "click 10 10")]));
+    let settled = c.frame_seq();
+    idle(&mut c, 100);
+    assert_eq!(c.frame_seq(), settled, "nothing drawn, nothing sent");
+    // The app reacts only now: its frame does not wait for the regular one.
+    *h.redraws.borrow_mut() = Some(6);
+    idle(&mut c, 250);
+    assert_eq!(c.frame_seq(), settled + 1);
+    // A video is no reaction: a few frames, then the regular ones do.
+    let end = Instant::now() + Duration::from_millis(1700);
+    let mut n = 6;
+    while Instant::now() < end {
+        n += 1;
+        *h.redraws.borrow_mut() = Some(n);
+        c.pump(T).unwrap();
+    }
+    let more = c.frame_seq() - settled;
+    assert!((2..=3).contains(&more), "{more}");
+
+    // The end of the task ends the watch.
+    sent(&mut brain);
+    command_and_frame(&mut brain, &mut c, json!([cmd("c2", "click 10 10")]));
+    let settled = c.frame_seq();
+    brain.say(ev::LABEL_UPDATED, json!({"label": "Listening"}));
+    c.pump(T).unwrap();
+    *h.redraws.borrow_mut() = Some(1000);
+    idle(&mut c, 250);
+    assert_eq!(c.frame_seq(), settled);
+    // A backend that cannot tell never sends one.
+    *h.redraws.borrow_mut() = None;
+    command_and_frame(&mut brain, &mut c, json!([cmd("c3", "click 10 10")]));
+    let settled = c.frame_seq();
+    *h.redraws.borrow_mut() = Some(2000);
+    idle(&mut c, 250);
+    assert_eq!(c.frame_seq(), settled);
+}

@@ -388,10 +388,20 @@ def test_a_learned_dialog_is_checked_before_it_opens(tmp_path):
 
 def test_a_try_that_went_wrong_is_not_learned(tmp_path):
     brain, _, _, _ = make("", dry_run=False)
-    brain.task, brain._detours = "add 8 and 5", [(1, 5)]
-    names = ["Calc", "8", "+", "5", "=", "C", "8", "+", "5", "="]
-    ran = [(i, f'press "{n}"') for i, n in enumerate(names)]
-    assert [i for i, _ in brain._without_detours(ran, 5)] == [0, 5, 6, 7, 8, 9]
-    assert brain._without_detours(ran, 6 + 1) == ran  # the last turn did not do all of it
-    brain.task = "add them"
-    assert brain._without_detours(ran, 5) == ran
+
+    def kept(names, turns, missed, answers=(), task="add 8 and 5"):
+        lines = [f'press "{n}"' for n in names]
+        brain.task, brain._turn_starts, brain._missed_in = task, turns, set(missed)
+        brain.confirmed, brain._ask_of = lines, dict.fromkeys(answers, "h")
+        return "".join(names[i] for i, _ in brain._without_detours(list(enumerate(lines))))
+
+    twice = "8+5=C8+5="
+    assert kept(twice, [0, 4], [0]) == "C8+5="
+    assert kept("o" + twice, [0, 1, 5], [1]) == "oC8+5="  # what came before stays
+    assert kept(twice, [0, 4], []) == twice  # the first one worked: both were meant
+    assert kept("8+5=C8+", [0, 4], [0]) == "8+5=C8+"  # the second was not all of it
+    assert kept(twice, [0, 4], [0], task="add them") == twice
+    # Each try had its dialog (k): the wrong try goes with its answer.
+    assert kept("8+5=kC8+5=k", [0, 4, 5, 10], [0, 1, 2], answers=[4, 10]) == "C8+5=k"
+    assert kept("8+5=k", [0, 4], [0], answers=[4]) == "8+5=k"
+    assert kept("8+5=xC8+5=", [0, 4, 5], [0]) == "8+5=xC8+5="  # x answered no dialog

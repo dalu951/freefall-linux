@@ -69,7 +69,6 @@ from ..elements import PROMPT_VALUE_CHARS, STATE_TEXT_ROLES
 from ..macros import MAX_MACROS, ask_key
 from ..macros import parts as macro_parts
 from ..macros import screen_state, task_key
-from ..providers.hedge import hedged
 from ..task_examples import render as render_examples
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -286,8 +285,6 @@ FIRST_TABLE_WAIT_S = 2.0
 WARM_WAIT_S = 2.0
 # How long a learned run waits for the app it opened before the model looks.
 MACRO_OPEN_WAIT_S = 3.0
-# No text for this long: the model server may be stuck, ask a second time.
-SECOND_REQUEST_S = 5.0
 MACRO_DIALOG_WAIT_S = 1.0  # the same for a dialog to open or close
 PLAYED_BACK = "Played back the learned steps; the screen shows the same result as before"
 # A change this long after an action still counts as the app's answer to it.
@@ -2327,16 +2324,7 @@ class Brain:
                 for text in self.macros.questions.get(task_key(self.task, self.macro_scope), []):
                     self.gate.ask_text_ahead(text)
         else:
-            if self.cfg.text_first and not images and getattr(self.provider, "prefix_cache", False):
-                stream = hedged(
-                    self.provider,
-                    messages,
-                    max_tokens=self.cfg.max_tokens,
-                    after_s=SECOND_REQUEST_S,
-                    on_second=lambda: self._log("second_request", turn=turn, after_s=SECOND_REQUEST_S),
-                )
-            else:
-                stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
             self._ask_ahead(table, frame)
         line_start: float | None = None
         stopped = False
@@ -3145,21 +3133,28 @@ class Brain:
             and not self._app_check()
         )
 
-    def _without_detours(self, ran: list[tuple[int, str]], last: int) -> list[tuple[int, str]]:
+    def _without_detours(self, ran: list[tuple[int, str]]) -> list[tuple[int, str]]:
         """The run's lines (index in `confirmed`, line) without a try that
-        went wrong (old entry not cleared, say) when the last turn did all of
-        the task again and its prediction came true. A playback that shows
-        anything else goes to the model as always."""
+        went wrong (old entry not cleared, say): a turn that did all of the
+        task but did not show what it predicted, when a later turn did all of
+        it again. The answers to dialogs in between belong to the wrong try.
+        A playback that shows anything else goes to the model as always."""
         numbers = re.findall(r"\d+", self.task)
+        turns = [*self._turn_starts, len(self.confirmed)]
+        spans = [[x for x in ran if a <= x[0] < b] for a, b in zip(turns, turns[1:])]
 
-        def whole(start: int, end: float) -> bool:
-            said = "".join("".join(re.findall(r'"([^"]*)"', line)) for i, line in ran if start <= i < end)
-            return bool(numbers) and all(n in said for n in numbers)
+        def whole(span: list[tuple[int, str]]) -> bool:
+            said = "".join("".join(re.findall(r'"([^"]*)"', line)) for _, line in span)
+            only = all(line.lower().startswith(("press ", "type ")) for _, line in span)
+            return bool(numbers) and only and all(n in said for n in numbers)
 
-        if not whole(last, float("inf")):
-            return ran
-        wrong = [(a, b) for a, b in self._detours if b <= last and whole(a, b)]
-        return [(i, line) for i, line in ran if not any(a <= i < b for a, b in wrong)]
+        good = max((n for n, span in enumerate(spans) if whole(span)), default=0)
+        first = next((n for n in range(good) if whole(spans[n]) and n in self._missed_in), good)
+        between = [x for span in spans[first:good] if not whole(span) for x in span]
+        if any(i not in self._ask_of for i, _ in between):
+            return ran  # something else happened there: keep all of it
+        cut = {i for span in spans[first:good] for i, _ in span}
+        return [x for x in ran if x[0] not in cut]
 
     async def _macro_goes_on(self) -> bool:
         """The next part of a learned run can play: the app the last line
@@ -3518,8 +3513,8 @@ class Brain:
         self._translating = None
         self._base_table = None
         self._state_before = None
-        self._detours: list[tuple[int, int]] = []  # confirmed lines of turns whose prediction failed
-        turn_start = 0
+        self._turn_starts: list[int] = []  # the length of `confirmed` as each turn began
+        self._missed_in: set[int] = set()  # the turns whose prediction did not come true
         self.gate.asked.clear()
         self._macro = (
             self.macros.get(task, self.macro_scope)
@@ -3583,8 +3578,8 @@ class Brain:
                 self._dialogs = self._open_dialogs()  # the task may be about this one
             if self._expected is not None:
                 self._missed = self._expected[0]
-                self._detours.append((turn_start, len(self.confirmed)))
-            turn_start = len(self.confirmed)
+                self._missed_in.add(len(self._turn_starts) - 1)
+            self._turn_starts.append(len(self.confirmed))
             if (
                 self._turn_mutated
                 # What the last turn expected to see is not there: not the end,
@@ -3946,7 +3941,7 @@ class Brain:
                 if c.endswith(" (ok)")
             ]
             ran = [(i, line) for i, line in ran if not line.startswith(("done", "say", "note", "task"))]
-            ran = self._without_detours(ran, turn_start) if proven else ran
+            ran = self._without_detours(ran)
             lines = [line for _, line in ran]
             asks = {at: self._ask_of[i] for at, (i, _) in enumerate(ran) if i in self._ask_of}
             # What appeared during the run. None after an answer (a playback

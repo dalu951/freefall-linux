@@ -7,6 +7,7 @@ Metrics per test set:
   top1        share of steps where the best-scored candidate is the real next command
   @p>=T       among steps where the top probability is at least T: coverage (share of
               steps) and accuracy; this is what pre-acting would see
+  by_kind     top1 per kind of command (press, type into, key, done)
   stats       a simple statistics baseline: the candidate most often taken after the
               same previous command in training (else most often taken overall)
 """
@@ -16,8 +17,10 @@ from __future__ import annotations
 import argparse
 import collections
 import glob
+import hashlib
 import json
 import math
+import os
 import random
 import sys
 import time
@@ -33,6 +36,21 @@ THRESHOLDS = (0.5, 0.8, 0.9, 0.95)
 
 def read(path):
     return [json.loads(line) for line in open(path, encoding="utf-8")]
+
+
+def kind(cmd: str) -> str:
+    if cmd == "done":
+        return "done"
+    if cmd.startswith("type into"):
+        return "type into"
+    return "press" if cmd.startswith('press "') else "key"
+
+
+def save(obj, path: Path) -> None:
+    """Never leaves half a file under the real name."""
+    tmp = path.with_suffix(".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
 
 
 def stats_baseline(train, test):
@@ -71,6 +89,10 @@ def evaluate(tok, model, rows, max_len, device, bs=8):
     for t in THRESHOLDS:
         sel = [c for c, p in zip(correct, probs_top) if p >= t]
         out[f"p>={t}"] = {"coverage": len(sel) / max(1, len(rows)), "acc": (sum(sel) / len(sel)) if sel else None}
+    kinds = collections.defaultdict(list)
+    for ex, c in zip(rows, correct):
+        kinds[kind(ex["cands"][ex["label"]])].append(c)
+    out["by_kind"] = {k: {"n": len(v), "top1": sum(v) / len(v)} for k, v in sorted(kinds.items())}
     return out
 
 
@@ -86,6 +108,7 @@ def main():
     ap.add_argument("--max-train", type=int, default=0)
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--init", default="", help="start from this checkpoint (model.pt)")
+    ap.add_argument("--save-every", type=int, default=300, help="steps between saves to go on from (0: none)")
     ap.add_argument("--zero-shot", action="store_true", help="evaluate the untrained head (sanity floor)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
@@ -104,6 +127,7 @@ def main():
 
     tok, model = load_base(a.device)
     ckpt = out / "model.pt"
+    resume = out / "resume.pt"
     if a.init:
         model.load_state_dict(torch.load(a.init, map_location=a.device))
     elif a.eval_only and ckpt.exists():
@@ -128,7 +152,26 @@ def main():
         model.train()
         seen, step, t0, run_loss = 0, 0, time.perf_counter(), 0.0
         order = (train * math.ceil(a.epochs))[: int(len(train) * a.epochs)]
-        for i in range(0, len(order), a.bs):
+        # A run that was cut short goes on where it last saved, if nothing else changed.
+        same = hashlib.sha256(json.dumps([order, a.bs, a.accum, a.lr, a.max_len, a.init]).encode()).hexdigest()
+        start = 0
+        if resume.exists():
+            state = torch.load(resume, map_location="cpu", weights_only=False)
+            if state["same"] == same:
+                model.load_state_dict(state["model"])
+                opt.load_state_dict(state["opt"])
+                sched.load_state_dict(state["sched"])
+                rng.setstate(state["rng"])
+                step = start = state["step"]
+                seen = step * a.accum
+                print(f"going on from step {step}/{steps}", flush=True)
+            del state
+
+        def keep():
+            state = {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict()}
+            save({**state, "rng": rng.getstate(), "step": step, "same": same}, resume)
+
+        for i in range(seen * a.bs, len(order), a.bs):
             batch = []
             for ex in order[i : i + a.bs]:
                 ex = dict(ex)
@@ -154,9 +197,16 @@ def main():
                 step += 1
                 if step % 50 == 0:
                     el = time.perf_counter() - t0
-                    print(f"step {step}/{steps} loss {run_loss / (50 * a.accum):.3f} {el / step:.2f}s/step", flush=True)
+                    print(
+                        f"step {step}/{steps} loss {run_loss / (50 * a.accum):.3f} {el / (step - start):.2f}s/step",
+                        flush=True,
+                    )
                     run_loss = 0.0
-        torch.save(model.state_dict(), ckpt)
+                if a.save_every and step % a.save_every == 0:
+                    keep()
+        save(model.state_dict(), ckpt)
+        if a.save_every:
+            keep()
 
     report = {"train_examples": len(train), "trained": not a.zero_shot}
     for name, rows in tests.items():
@@ -164,6 +214,7 @@ def main():
         report[name]["stats_baseline_top1"] = stats_baseline(train, rows)
         print(name, json.dumps(report[name]), flush=True)
     (out / ("report_zero_shot.json" if a.zero_shot else "report.json")).write_text(json.dumps(report, indent=2))
+    resume.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
 
 Waits until none of the --busy programs run and enough graphics memory is
 free, and stops for them while it trains. The new checkpoint goes to a folder
-of its own; `current.pt` stays as it is.
+of its own; `current.pt` stays as it is. Started again with the same --out,
+a run that was cut short goes on from its last save.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ def main() -> int:
     ap.add_argument("--init", type=Path, default=DEC / "current.pt")
     ap.add_argument("--out", type=Path, default=DEC / time.strftime("written-%Y%m%d-%H%M"))
     ap.add_argument("--hours", type=float, default=5, help="give up waiting and training after this long")
-    ap.add_argument("--min-free-mib", type=int, default=7000)
+    ap.add_argument("--min-free-mib", type=int, default=5000)
     ap.add_argument("--busy", default="/opt/resolve/bin/resolve", help="programs that need the GPU; comma-separated")
     a = ap.parse_args()
     end = time.monotonic() + a.hours * 3600
@@ -78,6 +79,8 @@ def main() -> int:
         o, n = old[name], new[name]
         sure = [f"{r['p>=0.9']['coverage']:.0%}/{r['p>=0.9']['acc'] or 0:.0%}" for r in (o, n)]
         log(f"{name}: {n['n']} steps, right {o['top1']:.1%} -> {n['top1']:.1%}, p>=0.9 {sure[0]} -> {sure[1]}")
+        for k, v in n["by_kind"].items():
+            log(f"  {k}: {v['n']} steps, right {o['by_kind'][k]['top1']:.1%} -> {v['top1']:.1%}")
     shutil.rmtree(work)
     return 0
 

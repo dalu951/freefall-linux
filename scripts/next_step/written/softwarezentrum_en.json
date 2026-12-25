@@ -1,0 +1,28 @@
+{
+"app": "Pop!_Shop",
+"screens": {
+"home": [["Search Apps","field"],["Installed","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Pop!_Picks","heading"],["Lollypop","button"],["Foliate","button"],["Flameshot","button"],["Recently Updated","heading"],["Kdenlive","button"],["Categories","heading"],["Accessories","button"],["Audio","button"],["Communication","button"],["Development","button"],["Education","button"],["Finance","button"],["Games","button"],["Graphics","button"],["Internet","button"],["Math, Science, & Engineering","button"],["Media Production","button"],["Office","button"],["System","button"],["Universal Access","button"],["Video","button"],["Writing & Language","button"],["Privacy & Security","button"]],
+"results": [["Home","button"],["Search Apps","field"],["Installed","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Spotify","list item"],["Spot","list item"],["Spotube","list item"],["Steam","list item"],["Krita","list item"],["OBS Studio","list item"],["Kdenlive","list item"],["Audacity","list item"],["Installed","label"]],
+"app": [["Search Results","button"],["Search Apps","field"],["Installed","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Spotify","heading"],["Online music streaming service","label"],["Install","button"],["Flatpak (flathub)","combo box"],["Screenshot","image"],["Listen to millions of songs and podcasts","label"],["What's New","heading"],["Homepage","link"],["Translate","link"],["Report a Problem","link"],["Help","link"]],
+"installed": [["Home","button"],["Search Apps","field"],["Installed","heading"],["Minimize","button"],["Maximize","button"],["Close","button"],["3 Updates Available","heading"],["Update All","button"],["Firefox","list item"],["LibreOffice","list item"],["Pop!_OS Drivers","list item"],["Up to Date","heading"],["Steam","list item"],["GIMP","list item"],["Thunderbird","list item"],["Telegram Desktop","list item"],["Flameshot","list item"]],
+"app_installed": [["Back","button"],["Search Apps","field"],["Installed","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Steam","heading"],["Launcher for the Steam software platform","label"],["Open","button"],["Uninstall","button"],["Pop!_OS (deb)","combo box"],["Screenshot","image"],["What's New","heading"],["Homepage","link"],["Report a Problem","link"],["Help","link"]],
+"uninstall": [["Warning","image"],["Uninstall “Steam”?","heading"],["Uninstalling this app may also delete its data.","label"],["Steam","image"],["Cancel","button"],["Uninstall","button"]]
+},
+"tasks": [
+{"task": "get me Spotify", "steps": [["home","type into \"Search Apps\" [field]"],["results","press \"Spotify\" [list item]"],["app","press \"Install\" [button]"],["app","done"]]},
+{"task": "I never play anymore, so Steam can go", "steps": [["installed","press \"Steam\" [list item]"],["app_installed","press \"Uninstall\" [button]"],["uninstall","press \"Uninstall\" [button]"],["app_installed","done"]]},
+{"task": "Bring the whole system up to date, would you?", "steps": [["home","press \"Installed\" [button]"],["installed","press \"Update All\" [button]"],["installed","done"]]},
+{"task": "show me what's on this machine already", "steps": [["installed","done"]]},
+{"task": "I just want to see what removing Steam warns me about. Don't actually remove it, back out afterwards", "steps": [["app_installed","press \"Uninstall\" [button]"],["uninstall","press \"Cancel\" [button]"],["app_installed","done"]]},
+{"task": "never mind, hit Escape on this prompt", "steps": [["uninstall","press escape"],["app_installed","done"]]},
+{"task": "Look up krita, press Enter, and let me read through what comes up before we pick one", "steps": [["home","type into \"Search Apps\" [field]"],["home","press return"],["results","done"]]},
+{"task": "launch Steam for me", "steps": [["installed","press \"Steam\" [list item]"],["app_installed","press \"Open\" [button]"],["app_installed","done"]]},
+{"task": "hm, not this one. back to the list of hits", "steps": [["app","press \"Search Results\" [button]"],["results","done"]]},
+{"task": "Return to the front page of the shop", "steps": [["results","press \"Home\" [button]"],["home","done"]]},
+{"task": "Does Spotify have a website? Open its page here and follow the link", "steps": [["results","press \"Spotify\" [list item]"],["app","press \"Homepage\" [link]"],["app","done"]]},
+{"task": "First run every pending update, then find Spotify and put it on here, and when that's done show me the installed list again", "steps": [["home","press \"Installed\" [button]"],["installed","press \"Update All\" [button]"],["installed","type into \"Search Apps\" [field]"],["results","press \"Spotify\" [list item]"],["app","press \"Install\" [button]"],["app","press \"Installed\" [button]"],["installed","done"]]},
+{"task": "search for steam and uninstall it, and yes I'm sure, so confirm whatever it asks", "steps": [["home","type into \"Search Apps\" [field]"],["results","press \"Steam\" [list item]"],["app_installed","press \"Uninstall\" [button]"],["uninstall","press \"Uninstall\" [button]"],["app_installed","done"]]},
+{"task": "the first hit is the right one, the music streaming app. open it", "steps": [["results","press \"Spotify\" [list item]"],["app","done"]]},
+{"task": "ok install it", "steps": [["app","press \"Install\" [button]"],["app","done"]]}
+]
+}

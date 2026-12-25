@@ -1,0 +1,28 @@
+{
+"app": "To Do",
+"screens": {
+"inbox": [["New List","button"],["List options","toggle"],["Main Menu","toggle"],["Minimize","button"],["Maximize","button"],["Close","button"],["Inbox","list item"],["Today","list item"],["Scheduled","list item"],["All","list item"],["Home","list item"],["Errands","list item"],["Office","list item"],["Home","heading"],["Pick up dry cleaning","check box"],["Pick up dry cleaning","button"],["Fill in passport form","check box"],["Fill in passport form","button"],["Buy stamps","check box"],["Buy stamps","button"],["Call the plumber","check box"],["Call the plumber","button"],["Water the plants","check box"],["Water the plants","button"],["New task…","field"],["Done (4)","button"]],
+"task": [["New List","button"],["List options","toggle"],["Close","button"],["Inbox","list item"],["Today","list item"],["Scheduled","list item"],["Home","list item"],["Errands","list item"],["Office","list item"],["Title","field"],["Due date","button"],["Priority","combo box"],["Notes","document"],["Delete","button"],["New task…","field"]],
+"duemenu": [["Today","button"],["Tomorrow","button"],["Next Week","button"],["None","button"],["Previous month","button"],["December 2026","label"],["Next month","button"],["Pick a date","field"]],
+"scheduled": [["New List","button"],["Main Menu","toggle"],["Minimize","button"],["Maximize","button"],["Close","button"],["Inbox","list item"],["Today","list item"],["Scheduled","list item"],["All","list item"],["Home","list item"],["Errands","list item"],["Office","list item"],["Scheduled","heading"],["Tomorrow","label"],["Call the plumber","check box"],["Fill in passport form","check box"],["Monday 28 December","label"],["Renew gym membership","check box"],["Send expense report","check box"],["Friday 1 January","label"],["Cancel the streaming trial","check box"],["New task…","field"]],
+"listmenu": [["Rename…","menu item"],["Change Color","menu item"],["Clear Completed Tasks","menu item"],["Archive","menu item"],["Delete","menu item"],["Keyboard Shortcuts","menu item"]],
+"rename": [["Rename List","heading"],["List name","field"],["Current name: Home","label"],["Cancel","button"],["Rename","button"],["Close","button"]]
+},
+"tasks": [
+{"task": "add 'renew the parking permit'", "steps": [["inbox","type into \"New task…\" [field]"],["inbox","press return"],["inbox","done"]]},
+{"task": "tick off the dry cleaning, I collected it this morning", "steps": [["inbox","press \"Pick up dry cleaning\" [check box]"],["inbox","done"]]},
+{"task": "the passport form isn't due tomorrow, it's due next week", "steps": [["inbox","press \"Fill in passport form\" [button]"],["task","press \"Due date\" [button]"],["duemenu","press \"Next Week\" [button]"],["task","done"]]},
+{"task": "Bump the passport form to top priority and jot down that the reference number is on the letter from the council", "steps": [["inbox","press \"Fill in passport form\" [button]"],["task","type into \"Priority\" [combo box]"],["task","type into \"Notes\" [document]"],["task","done"]]},
+{"task": "call this list Household instead of Home", "steps": [["inbox","press \"List options\" [toggle]"],["listmenu","press \"Rename…\" [menu item]"],["rename","type into \"List name\" [field]"],["rename","press \"Rename\" [button]"],["inbox","done"]]},
+{"task": "never mind the new name, leave it as it is", "steps": [["rename","press \"Cancel\" [button]"],["inbox","done"]]},
+{"task": "clean out everything that's already ticked", "steps": [["inbox","press \"List options\" [toggle]"],["listmenu","press \"Clear Completed Tasks\" [menu item]"],["inbox","done"]]},
+{"task": "what's coming up over the next few days?", "steps": [["inbox","press \"Scheduled\" [list item]"],["scheduled","done"]]},
+{"task": "drop the stamps one, I sent it by email in the end", "steps": [["inbox","press \"Buy stamps\" [button]"],["task","press \"Delete\" [button]"],["inbox","done"]]},
+{"task": "open the due date picker for this task", "steps": [["duemenu","done"]]},
+{"task": "push the plumber call to tomorrow", "steps": [["inbox","press \"Call the plumber\" [button]"],["task","press \"Due date\" [button]"],["duemenu","press \"Tomorrow\" [button]"],["task","done"]]},
+{"task": "close these task details again with escape", "steps": [["task","press escape"],["inbox","done"]]},
+{"task": "go to the scheduled ones and add 'return library books' there", "steps": [["inbox","press \"Scheduled\" [list item]"],["scheduled","type into \"New task…\" [field]"],["scheduled","press return"],["scheduled","done"]]},
+{"task": "we've moved out, so archive this whole list", "steps": [["inbox","press \"List options\" [toggle]"],["listmenu","press \"Archive\" [menu item]"],["inbox","done"]]},
+{"task": "Rework the dry cleaning task: rename it to 'pick up suit', it's due today, high priority, and add a note that the ticket is in my wallet", "steps": [["inbox","press \"Pick up dry cleaning\" [button]"],["task","type into \"Title\" [field]"],["task","press \"Due date\" [button]"],["duemenu","press \"Today\" [button]"],["task","type into \"Priority\" [combo box]"],["task","type into \"Notes\" [document]"],["task","done"]]}
+]
+}

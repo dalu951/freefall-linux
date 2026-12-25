@@ -1,0 +1,28 @@
+{
+"app": "COSMIC Text Editor",
+"screens": {
+"editor": [["File","button"],["Edit","button"],["View","button"],["COSMIC Text Editor","label"],["Minimize","button"],["Maximize","button"],["Close","button"],["notes.md","tab"],["shopping.txt","tab"],["config.toml","tab"],["Close tab","button"],["Text area","document"],["Line 8, Col 1","text"],["Markdown","text"],["UTF-8","text"]],
+"find": [["File","button"],["Edit","button"],["View","button"],["COSMIC Text Editor","label"],["Minimize","button"],["Maximize","button"],["Close","button"],["notes.md","tab"],["shopping.txt","tab"],["config.toml","tab"],["Close tab","button"],["Text area","document"],["Find","field"],["Find previous","button"],["Find next","button"],["Close find","button"],["Replace","field"],["Replace","button"],["Replace all","button"],["Case sensitive","check box"],["Use regex","check box"],["Wrap around","check box"],["Line 8, Col 1","text"],["Markdown","text"],["UTF-8","text"]],
+"file_menu": [["New file","menu item"],["New window","menu item"],["Open file...","menu item"],["Open recent file","menu item"],["Close file","menu item"],["Open project...","menu item"],["Save","menu item"],["Save as...","menu item"],["Revert all changes","menu item"],["Document statistics...","menu item"],["Git management...","menu item"],["Quit","menu item"]],
+"edit_menu": [["Undo","menu item"],["Redo","menu item"],["Cut","menu item"],["Copy","menu item"],["Paste","menu item"],["Select all","menu item"],["Find","menu item"],["Replace","menu item"],["Find in project...","menu item"],["Spell check...","menu item"]],
+"view_menu": [["Indentation","menu item"],["Word wrap","check box"],["Show line numbers","check box"],["Highlight current line","check box"],["Syntax highlighting...","menu item"],["Settings...","menu item"],["Keyboard shortcuts...","menu item"],["About COSMIC Text Editor","menu item"]],
+"save_dialog": [["Save file","heading"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["New folder","button"],["letters","list item"],["notes.md","list item"],["File name","field"],["Cancel","button"],["Save","button"]]
+},
+"tasks": [
+{"task": "undo that last thing", "steps": [["editor","press ctrl+z"],["editor","done"]]},
+{"task": "Long lines run off the edge, can you make them wrap?", "steps": [["editor","press \"View\" [button]"],["view_menu","press \"Word wrap\" [check box]"],["editor","done"]]},
+{"task": "find every TODO, exact capitals only", "steps": [["editor","press ctrl+f"],["find","type into \"Find\" [field]"],["find","press \"Case sensitive\" [check box]"],["find","done"]]},
+{"task": "Swap colour for color throughout the file, go through the Edit menu", "steps": [["editor","press \"Edit\" [button]"],["edit_menu","press \"Replace\" [menu item]"],["find","type into \"Find\" [field]"],["find","type into \"Replace\" [field]"],["find","press \"Replace all\" [button]"],["find","done"]]},
+{"task": "keep a second copy of this in Downloads, call it notes-backup.md", "steps": [["editor","press \"File\" [button]"],["file_menu","press \"Save as...\" [menu item]"],["save_dialog","press \"Downloads\" [list item]"],["save_dialog","type into \"File name\" [field]"],["save_dialog","press \"Save\" [button]"],["editor","done"]]},
+{"task": "never mind saving, get rid of that dialog", "steps": [["save_dialog","press \"Cancel\" [button]"],["editor","done"]]},
+{"task": "jump over to the shopping list", "steps": [["editor","press \"shopping.txt\" [tab]"],["editor","done"]]},
+{"task": "grab the whole text and copy it", "steps": [["editor","press ctrl+a"],["editor","press ctrl+c"],["editor","done"]]},
+{"task": "I'd like numbers in the gutter", "steps": [["editor","press \"View\" [button]"],["view_menu","press \"Show line numbers\" [check box]"],["editor","done"]]},
+{"task": "Add a line saying call the plumber, then save it.", "steps": [["editor","type into \"Text area\" [document]"],["editor","press ctrl+s"],["editor","done"]]},
+{"task": "hide the search bar, I'm finished with it", "steps": [["find","press \"Close find\" [button]"],["editor","done"]]},
+{"task": "bring up search", "steps": [["find","done"]]},
+{"task": "Fix just this one teh to the and then hop to the next hit", "steps": [["find","type into \"Find\" [field]"],["find","type into \"Replace\" [field]"],["find","press \"Replace\" [button]"],["find","press \"Find next\" [button]"],["find","done"]]},
+{"task": "paste the clipboard in via the menu and save", "steps": [["editor","press \"Edit\" [button]"],["edit_menu","press \"Paste\" [menu item]"],["editor","press ctrl+s"],["editor","done"]]},
+{"task": "config.toml doesn't need to stay open", "steps": [["editor","press \"config.toml\" [tab]"],["editor","press ctrl+w"],["editor","done"]]}
+]
+}

@@ -1,0 +1,28 @@
+{
+"app": "Papers",
+"screens": {
+"document": [["Sidebar","toggle"],["Search","toggle"],["report-q3.pdf","label"],["Annotate","toggle"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Thumbnails","tab"],["Outline","tab"],["Annotations","tab"],["Attachments","tab"],["Page 1","list item"],["Page 2","list item"],["Page 3","list item"],["Page 4","list item"],["Document view","document"],["Page","field"],["of 12","label"],["Zoom out","button"],["Zoom","combo box"],["Zoom in","button"]],
+"outline": [["Sidebar","toggle"],["Search","toggle"],["report-q3.pdf","label"],["Annotate","toggle"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Thumbnails","tab"],["Outline","tab"],["Annotations","tab"],["Attachments","tab"],["1 Summary","tree item"],["2 Revenue","tree item"],["2.1 By region","tree item"],["2.2 By product line","tree item"],["3 Costs","tree item"],["4 Outlook","tree item"],["Appendix","tree item"],["Document view","document"],["Page","field"],["of 12","label"],["Zoom out","button"],["Zoom","combo box"],["Zoom in","button"]],
+"main_menu": [["Open…","menu item"],["New Window","menu item"],["Save As…","menu item"],["Send To…","menu item"],["Open With…","menu item"],["Print…","menu item"],["Continuous","check box"],["Dual Page","check box"],["Rotate Left","menu item"],["Rotate Right","menu item"],["Night Mode","check box"],["Fullscreen","menu item"],["Present as Slideshow","menu item"],["Properties","menu item"],["Keyboard Shortcuts","menu item"],["Help","menu item"],["About Papers","menu item"]],
+"properties": [["Properties","heading"],["Document","tab"],["Fonts","tab"],["License","tab"],["Title:","label"],["Quarterly report","text"],["Pages:","label"],["12","text"],["Format:","label"],["PDF-1.7","text"],["Size:","label"],["1.4 MB","text"],["Close","button"]],
+"save_as": [["Save As…","heading"],["Cancel","button"],["Name","field"],["Save","button"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["Create Folder","button"],["invoices","cell"],["report-q2.pdf","cell"]],
+"password": [["Password Required","heading"],["This document is locked and needs a password","text"],["Password","password text"],["Forget password immediately","radio button"],["Remember password until you log out","radio button"],["Remember forever","radio button"],["Cancel","button"],["Unlock","button"]]
+},
+"tasks": [
+{"task": "Unlock it with my usual passphrase and keep it remembered until I log out", "steps": [["password","type into \"Password\" [password text]"],["password","press \"Remember password until you log out\" [radio button]"],["password","press \"Unlock\" [button]"],["document","done"]]},
+{"task": "it's asking for a password, put it in and hit enter", "steps": [["password","type into \"Password\" [password text]"],["password","press return"],["document","done"]]},
+{"task": "actually don't save a copy", "steps": [["save_as","press \"Cancel\" [button]"],["document","done"]]},
+{"task": "take me to the chapter about costs", "steps": [["document","press \"Outline\" [tab]"],["outline","press \"3 Costs\" [tree item]"],["outline","done"]]},
+{"task": "How big is this file? Pull up the document info.", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Properties\" [menu item]"],["properties","done"]]},
+{"task": "ok, seen enough, close the info window", "steps": [["properties","press escape"],["document","done"]]},
+{"task": "Save a copy into Documents under the name q3-final.pdf", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Save As…\" [menu item]"],["save_as","type into \"Name\" [field]"],["save_as","press \"Documents\" [list item]"],["save_as","press \"Save\" [button]"],["document","done"]]},
+{"task": "page 9", "steps": [["document","type into \"Page\" [field]"],["document","press return"],["document","done"]]},
+{"task": "it's sideways, turn it counter-clockwise", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Rotate Left\" [menu item]"],["document","done"]]},
+{"task": "start the slideshow", "steps": [["document","press f5"],["document","done"]]},
+{"task": "white pages are too bright at this hour, darken them", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Night Mode\" [check box]"],["document","done"]]},
+{"task": "show the little page previews in the side panel again", "steps": [["outline","press \"Thumbnails\" [tab]"],["document","done"]]},
+{"task": "I want the table of contents on the left", "steps": [["outline","done"]]},
+{"task": "Put two pages next to each other and then go fullscreen", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Dual Page\" [check box]"],["document","press \"Main Menu\" [button]"],["main_menu","press \"Fullscreen\" [menu item]"],["document","done"]]},
+{"task": "which fonts does this PDF use?", "steps": [["document","press \"Main Menu\" [button]"],["main_menu","press \"Properties\" [menu item]"],["properties","press \"Fonts\" [tab]"],["properties","done"]]}
+]
+}

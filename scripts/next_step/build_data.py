@@ -12,6 +12,8 @@ Sources (each optional, skipped when missing):
   osworld  ~/.freefall/datasets/osworld_rexx/data/*.parquet
            (REXX-NEW/computer-use, Apache-2.0; Ubuntu, AT-SPI tree)
   freefall ~/.freefall/training/*/examples.jsonl (own recorded runs)
+  written  scripts/next_step/written/*.json (tasks made up by Claude Fable, see written.md)
+  sums     generated: sums typed on a keypad
 
 Output: <out>/<source>_<split>.jsonl with
   {"src","split","group","task","app","history","cands","label"}
@@ -628,6 +630,104 @@ def own_use(max_cands: int, rng, root: Path | None = None, gap_s: float = 600) -
             if ex:
                 out[split].append(ex)
             hist[app].append(gold)
+    return out
+
+
+# ------------------------------------------------------------------- written
+KEY_RE = re.compile(r"^press [a-z0-9+]+$")
+
+
+def written_problems(data: dict) -> list[str]:
+    """What is wrong with one file of made-up tasks (written.md); [] when fine."""
+    out = []
+    screens, tasks = data.get("screens") or {}, data.get("tasks") or []
+    if not data.get("app") or not screens or not tasks:
+        return ["needs app, screens and tasks"]
+    known = {
+        name: set(element_cands([(clean(n), role_word(r)) for n, r in els]).values()) for name, els in screens.items()
+    }
+    for name, cands in known.items():
+        if len(cands) < 6:
+            out.append(f"screen {name}: only {len(cands)} elements")
+    seen, used = set(), set()
+    for t in tasks:
+        task, steps = t.get("task", ""), t.get("steps") or []
+        where = f"task {task[:50]!r}"
+        if task in seen or not task:
+            out.append(f"{where}: empty or there twice")
+        seen.add(task)
+        if not steps or steps[-1][1] != DONE or any(c == DONE for _, c in steps[:-1]):
+            out.append(f"{where}: needs exactly one done, at the end")
+        for screen, cmd in steps:
+            used.add(screen)
+            if screen not in known:
+                out.append(f"{where}: no screen {screen!r}")
+            elif cmd != DONE and not KEY_RE.match(cmd) and cmd not in known[screen]:
+                out.append(f"{where}: {cmd} is not on screen {screen!r}")
+    out += [f"screen {name}: used by no task" for name in screens if name not in used]
+    return out
+
+
+def written(max_cands: int, rng, root: Path | None = None) -> dict[str, list]:
+    """Made-up tasks, split by app (25 % test): an app in the test set is one
+    the model never saw. A file with a problem stops the build."""
+    out: dict[str, list] = {"train": [], "test": []}
+    for f in sorted((root or Path(__file__).parent / "written").glob("*.json")):
+        data = json.loads(f.read_text(encoding="utf-8"))
+        if problems := written_problems(data):
+            raise SystemExit(f"{f.name}: " + "; ".join(problems[:5]))
+        cands = {
+            name: list(element_cands([(clean(n), role_word(r)) for n, r in els]).values())
+            for name, els in data["screens"].items()
+        }
+        split = split_of(f.stem.rpartition("_")[0] or f.stem, 0.25)  # an app's languages stay together
+        for t in data["tasks"]:
+            hist: list[str] = []
+            for screen, gold in t["steps"]:
+                group = f"{f.stem}|{t['task']}"
+                ex = finish("written", split, group, t["task"], data["app"], hist, cands[screen], gold, rng, max_cands)
+                if ex:
+                    out[split].append(ex)
+                hist.append(gold)
+    return out
+
+
+# ---------------------------------------------------------------------- sums
+SUM_WORDS = [
+    ("+", ["+", "plus", "und"], ["+", "plus"]),
+    ("−", ["-", "minus", "weniger"], ["-", "minus"]),
+    ("×", ["*", "mal", "x"], ["*", "times", "x"]),
+    ("÷", ["/", "geteilt durch", "durch"], ["/", "divided by", "over"]),
+]
+SUM_DE = ["rechne {}", "was ist {}", "wie viel ist {}", "{} bitte", "tippe {} ein", "{}", "berechne mal {}"]
+SUM_EN = ["what is {}", "calculate {}", "{}", "work out {}", "add up {}", "type {} and give me the result"]
+
+
+def sums(max_cands: int, rng, count: int = 600) -> dict[str, list]:
+    """Digits of the task pressed in order. The screen stays the one the turn
+    began with, as the guesser sees it: the planner writes all lines at once."""
+    out: dict[str, list] = {"train": [], "test": []}
+    for i in range(count):
+        german = rng.random() < 0.6
+        sign, de, en = rng.choice(SUM_WORDS)
+        a, b = (rng.randint(1, 10 ** rng.randint(1, 3)) for _ in "ab")
+        task = rng.choice(SUM_DE if german else SUM_EN).format(f"{a} {rng.choice(de if german else en)} {b}")
+        old = rng.choice(["0", "0", str(rng.randint(1, 999))])
+        clear, equals = rng.choice([("C", "="), ("AC", "="), ("Löschen" if german else "Clear", "=")])
+        names = [*"789456123", "0", ".", *"+−×÷", equals, clear, "(", ")", "%"]
+        if rng.random() < 0.5:
+            rng.shuffle(names)
+        els = [(old, rng.choice(["text", "label", "field"])), *((n, "button") for n in names)]
+        cands = list(element_cands(els).values())
+        presses = [*([clear] if old != "0" else []), *str(a), sign, *str(b), equals]
+        split = split_of(f"{a}{sign}{b}", 0.1)
+        hist: list[str] = []
+        app = "Taschenrechner" if german else "Calculator"
+        for gold in [*(el_cmd("press", n, "button") for n in presses), DONE]:
+            ex = finish("sums", split, f"sum{i}", task, app, hist, cands, gold, rng, max_cands)
+            if ex:
+                out[split].append(ex)
+            hist.append(gold)
     return out
 
 

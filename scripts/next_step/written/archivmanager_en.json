@@ -1,0 +1,28 @@
+{
+"app": "Archive Manager",
+"screens": {
+"archive": [["Extract","button"],["Add Files","button"],["project-src.tar.gz","label"],["Search","toggle"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Back","button"],["Forward","button"],["Up","button"],["Home","button"],["Location:","label"],["Location","field"],["Name","button"],["Size","button"],["Type","button"],["Modified","button"],["docs","cell"],["src","cell"],["tests","cell"],["LICENSE","cell"],["Makefile","cell"],["README.md","cell"],["6 objects (2.1 MB)","text"]],
+"main_menu": [["New Archive…","menu item"],["Open…","menu item"],["Save As…","menu item"],["Test Integrity","menu item"],["Properties","menu item"],["Password…","menu item"],["View All Files","radio button"],["View as a Folder","radio button"],["Sidebar","check box"],["Keyboard Shortcuts","menu item"],["Help","menu item"],["About Archive Manager","menu item"]],
+"add_files": [["Add Files","heading"],["Cancel","button"],["Add","button"],["Home","list item"],["Desktop","list item"],["Documents","list item"],["Downloads","list item"],["changelog.txt","cell"],["notes","cell"],["screenshot.png","cell"],["Options","button"],["Add only if newer","check box"],["Follow symbolic links","check box"]],
+"delete": [["Delete","heading"],["All files","radio button"],["Selected files","radio button"],["Files:","radio button"],["Files","field"],["example: *.txt; *.doc","text"],["Cancel","button"],["Delete","button"]],
+"properties": [["Properties","heading"],["Name:","label"],["project-src.tar.gz","text"],["Archive size:","label"],["2.1 MB","text"],["Content size:","label"],["7.8 MB","text"],["Compression ratio:","label"],["3.71","text"],["Number of files:","label"],["148","text"],["Close","button"]],
+"extract": [["Extract","heading"],["Cancel","button"],["Extract","button"],["Home","list item"],["Documents","list item"],["Downloads","list item"],["Create Folder","button"],["All files","radio button"],["Selected files","radio button"],["Keep directory structure","check box"],["Do not overwrite newer files","check box"]]
+},
+"tasks": [
+{"task": "drop changelog.txt into this archive", "steps": [["archive","press \"Add Files\" [button]"],["add_files","type into \"changelog.txt\" [cell]"],["add_files","press \"Add\" [button]"],["archive","done"]]},
+{"task": "the tests folder shouldn't ship, take it out of the tarball", "steps": [["archive","type into \"tests\" [cell]"],["archive","press delete"],["delete","press \"Delete\" [button]"],["archive","done"]]},
+{"task": "hang on, don't remove anything!", "steps": [["delete","press \"Cancel\" [button]"],["archive","done"]]},
+{"task": "How well did this compress?", "steps": [["archive","press \"Main Menu\" [button]"],["main_menu","press \"Properties\" [menu item]"],["properties","done"]]},
+{"task": "thanks, that's all I needed to know", "steps": [["properties","press \"Close\" [button]"],["archive","done"]]},
+{"task": "unpack the whole lot into Documents", "steps": [["archive","press \"Extract\" [button]"],["extract","press \"Documents\" [list item]"],["extract","press \"Extract\" [button]"],["archive","done"]]},
+{"task": "I only need the src directory, put it in Downloads and keep the folder layout", "steps": [["archive","type into \"src\" [cell]"],["archive","press \"Extract\" [button]"],["extract","press \"Downloads\" [list item]"],["extract","press \"Selected files\" [radio button]"],["extract","press \"Keep directory structure\" [check box]"],["extract","press \"Extract\" [button]"],["archive","done"]]},
+{"task": "Add the screenshot from my desktop, but only if it's newer than the one already inside", "steps": [["archive","press \"Add Files\" [button]"],["add_files","press \"Desktop\" [list item]"],["add_files","type into \"screenshot.png\" [cell]"],["add_files","press \"Add only if newer\" [check box]"],["add_files","press \"Add\" [button]"],["archive","done"]]},
+{"task": "strip every markdown file out of here by pattern", "steps": [["archive","press delete"],["delete","press \"Files:\" [radio button]"],["delete","type into \"Files\" [field]"],["delete","press \"Delete\" [button]"],["archive","done"]]},
+{"task": "Is the archive intact? Run the check please.", "steps": [["archive","press \"Main Menu\" [button]"],["main_menu","press \"Test Integrity\" [menu item]"],["archive","done"]]},
+{"task": "flatten the listing so I see all files at once", "steps": [["archive","press \"Main Menu\" [button]"],["main_menu","press \"View All Files\" [radio button]"],["archive","done"]]},
+{"task": "most recently changed first", "steps": [["archive","press \"Modified\" [button]"],["archive","done"]]},
+{"task": "up one level", "steps": [["archive","press \"Up\" [button]"],["archive","done"]]},
+{"task": "pull up the archive's properties", "steps": [["properties","done"]]},
+{"task": "Empty this archive completely, every single file", "steps": [["archive","press delete"],["delete","press \"All files\" [radio button]"],["delete","press \"Delete\" [button]"],["archive","done"]]}
+]
+}

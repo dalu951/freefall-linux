@@ -1,0 +1,27 @@
+{
+"app": "Dokumentenbetrachter",
+"screens": {
+"dokument": [["Seitenleiste","toggle"],["Vorherige Seite","button"],["Nächste Seite","button"],["Seite","field"],["von 24","label"],["Suchen","toggle"],["Handbuch.pdf","label"],["Dokument anmerken","toggle"],["Vergrößerung","combo box"],["Dateioptionen","button"],["Ansichtsoptionen","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Vorschaubilder","button"],["Seite 1","list item"],["Seite 2","list item"],["Seite 3","list item"],["Seite 4","list item"],["Dokumentansicht","document"]],
+"suche": [["Seitenleiste","toggle"],["Vorherige Seite","button"],["Nächste Seite","button"],["Seite","field"],["von 24","label"],["Suchen","toggle"],["Handbuch.pdf","label"],["Dokument anmerken","toggle"],["Vergrößerung","combo box"],["Dateioptionen","button"],["Ansichtsoptionen","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Suchen","field"],["4 von 11","label"],["Vorheriges Suchergebnis","button"],["Nächstes Suchergebnis","button"],["Suchoptionen","button"],["Seite 3: Garantie und Gewährleistung","list item"],["Seite 9: Garantiefall melden","list item"],["Seite 21: Garantiekarte","list item"],["Dokumentansicht","document"]],
+"dateioptionen": [["Öffnen …","menu item"],["Neues Fenster","menu item"],["Kopie öffnen","menu item"],["Speichern unter …","menu item"],["Senden an …","menu item"],["Enthaltenden Ordner öffnen","menu item"],["Drucken …","menu item"],["Eigenschaften …","menu item"],["Tastenkürzel","menu item"],["Hilfe","menu item"],["Info zu Dokumentenbetrachter","menu item"]],
+"ansichtsoptionen": [["Fortlaufend","check box"],["Zweiseitig","check box"],["Ungerade Seiten links","check box"],["Links drehen","menu item"],["Rechts drehen","menu item"],["Nachtmodus","check box"],["Vollbild","menu item"],["Präsentation","menu item"],["Aktuelle Einstellungen als Vorgabe speichern","menu item"]],
+"drucken": [["Drucken","heading"],["Allgemein","tab"],["Seite einrichten","tab"],["In Datei drucken","list item"],["Laserdrucker Flur","list item"],["Alle Seiten","radio button"],["Aktuelle Seite","radio button"],["Seiten","radio button"],["Seitenbereich","field"],["Kopien","spin button"],["Zusammentragen","check box"],["Umgekehrt","check box"],["Vorschau","button"],["Abbrechen","button"],["Drucken","button"]]
+},
+"tasks": [
+{"task": "blätter eins weiter", "steps": [["dokument","press \"Nächste Seite\" [button]"],["dokument","done"]]},
+{"task": "spring auf Seite 17", "steps": [["dokument","type into \"Seite\" [field]"],["dokument","press return"],["dokument","done"]]},
+{"task": "Ich brauch die Seiten 3 bis 5 auf Papier, und zwar zweimal", "steps": [["dokument","press ctrl+p"],["drucken","press \"Seiten\" [radio button]"],["drucken","type into \"Seitenbereich\" [field]"],["drucken","type into \"Kopien\" [spin button]"],["drucken","press \"Drucken\" [button]"],["dokument","done"]]},
+{"task": "Wo steht im Handbuch was zur Garantie?", "steps": [["dokument","press ctrl+f"],["suche","type into \"Suchen\" [field]"],["suche","press return"],["suche","done"]]},
+{"task": "das liegt quer, dreh es im Uhrzeigersinn", "steps": [["dokument","press \"Ansichtsoptionen\" [button]"],["ansichtsoptionen","press \"Rechts drehen\" [menu item]"],["dokument","done"]]},
+{"task": "Mir tun die Augen weh, mach den Hintergrund dunkel", "steps": [["dokument","press \"Ansichtsoptionen\" [button]"],["ansichtsoptionen","press \"Nachtmodus\" [check box]"],["dokument","done"]]},
+{"task": "ach nee, doch nicht ausdrucken", "steps": [["drucken","press \"Abbrechen\" [button]"],["dokument","done"]]},
+{"task": "Kannst du das auf 150 Prozent vergrößern?", "steps": [["dokument","type into \"Vergrößerung\" [combo box]"],["dokument","press return"],["dokument","done"]]},
+{"task": "Druck über das Menü nur das Blatt, das ich gerade sehe", "steps": [["dokument","press \"Dateioptionen\" [button]"],["dateioptionen","press \"Drucken …\" [menu item]"],["drucken","press \"Aktuelle Seite\" [radio button]"],["drucken","press \"Drucken\" [button]"],["dokument","done"]]},
+{"task": "die Leiste links stört, weg damit", "steps": [["dokument","press \"Seitenleiste\" [toggle]"],["dokument","done"]]},
+{"task": "nächste Fundstelle", "steps": [["suche","press \"Nächstes Suchergebnis\" [button]"],["suche","done"]]},
+{"task": "zeig immer zwei Seiten nebeneinander wie in einem Buch", "steps": [["dokument","press \"Ansichtsoptionen\" [button]"],["ansichtsoptionen","press \"Zweiseitig\" [check box]"],["dokument","done"]]},
+{"task": "öffne den Druckdialog", "steps": [["drucken","done"]]},
+{"task": "Geh ganz an den Anfang und starte von dort die Präsentation", "steps": [["dokument","type into \"Seite\" [field]"],["dokument","press return"],["dokument","press \"Ansichtsoptionen\" [button]"],["ansichtsoptionen","press \"Präsentation\" [menu item]"],["dokument","done"]]},
+{"task": "Such nach Wartung, geh zwei Treffer weiter und mach die Suche dann wieder zu", "steps": [["dokument","press ctrl+f"],["suche","type into \"Suchen\" [field]"],["suche","press return"],["suche","press \"Nächstes Suchergebnis\" [button]"],["suche","press \"Nächstes Suchergebnis\" [button]"],["suche","press escape"],["dokument","done"]]}
+]
+}

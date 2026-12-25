@@ -1,0 +1,28 @@
+{
+"app": "Calendar",
+"screens": {
+"month": [["New Event","button"],["Today","button"],["Previous","button"],["Next","button"],["December 2026","label"],["Week","toggle"],["Month","toggle"],["Search events","field"],["Calendars","toggle"],["Main Menu","toggle"],["Minimize","button"],["Maximize","button"],["Close","button"],["Mon","label"],["Tue","label"],["Wed","label"],["Thu","label"],["Fri","label"],["Sat","label"],["Sun","label"],["Book club","button"],["Plumber","button"],["School play","button"],["Bin collection","button"],["Christmas Day","button"],["Boxing Day","button"],["Rent due","button"],["3 more events","button"],["Last synced 08:40","label"]],
+"week": [["New Event","button"],["Today","button"],["Previous","button"],["Next","button"],["Week 2, January 2027","label"],["Week","toggle"],["Month","toggle"],["Search events","field"],["Calendars","toggle"],["Main Menu","toggle"],["Minimize","button"],["Maximize","button"],["Close","button"],["Mon 11","label"],["Tue 12","label"],["Wed 13","label"],["Thu 14","label"],["Fri 15","label"],["Sat 16","label"],["Sun 17","label"],["All day","label"],["Staff meeting","button"],["Swimming lesson","button"],["Car service","button"],["Dinner at Mum's","button"],["Last synced 08:40","label"]],
+"editor": [["Cancel","button"],["Event","heading"],["Save","button"],["Title","field"],["Location","field"],["All Day","switch"],["Starts","field"],["Ends","field"],["Repeat","combo box"],["Add Reminder","button"],["Calendar","combo box"],["Notes","document"],["Delete Event","button"]],
+"details": [["Book club","heading"],["Wednesday 23 December, 19:30 – 21:00","label"],["Corner café","label"],["Calendar: Personal","label"],["Repeats monthly","label"],["Edit","button"],["Delete Event","button"],["Close","button"]],
+"calendars": [["Personal","check box"],["Work","check box"],["Family","check box"],["Birthdays","check box"],["Holidays","check box"],["Synchronize Calendars","button"],["Add Calendar…","button"],["Manage Calendars…","button"]],
+"new_calendar": [["New Calendar","heading"],["Calendar Name","field"],["Color","button"],["Location","combo box"],["Cancel","button"],["Add","button"],["Close","button"]]
+},
+"tasks": [
+{"task": "put lunch with the new neighbours on Friday at noon", "steps": [["month","press \"New Event\" [button]"],["editor","type into \"Title\" [field]"],["editor","type into \"Starts\" [field]"],["editor","press \"Save\" [button]"],["month","done"]]},
+{"task": "Add a dentist check-up on the 14th, half nine to ten, at the clinic on Mill Lane, and set a reminder for it", "steps": [["month","press \"New Event\" [button]"],["editor","type into \"Title\" [field]"],["editor","type into \"Location\" [field]"],["editor","type into \"Starts\" [field]"],["editor","type into \"Ends\" [field]"],["editor","press \"Add Reminder\" [button]"],["editor","press \"Save\" [button]"],["month","done"]]},
+{"task": "I need a separate calendar for the football club stuff", "steps": [["month","press \"Calendars\" [toggle]"],["calendars","press \"Add Calendar…\" [button]"],["new_calendar","type into \"Calendar Name\" [field]"],["new_calendar","press \"Add\" [button]"],["calendars","done"]]},
+{"task": "hide the birthdays for now", "steps": [["month","press \"Calendars\" [toggle]"],["calendars","press \"Birthdays\" [check box]"],["calendars","done"]]},
+{"task": "sync please, my phone shows something different", "steps": [["month","press \"Calendars\" [toggle]"],["calendars","press \"Synchronize Calendars\" [button]"],["calendars","done"]]},
+{"task": "just the week, the whole month is too crowded", "steps": [["month","press \"Week\" [toggle]"],["week","done"]]},
+{"task": "jump back to today", "steps": [["week","press \"Today\" [button]"],["week","done"]]},
+{"task": "open the form for a new event", "steps": [["editor","done"]]},
+{"task": "I opened this new calendar dialog by mistake, back out of it", "steps": [["new_calendar","press \"Cancel\" [button]"],["calendars","done"]]},
+{"task": "close that list of calendars again, escape should do", "steps": [["calendars","press escape"],["month","done"]]},
+{"task": "Book club moved to the library this time", "steps": [["month","press \"Book club\" [button]"],["details","press \"Edit\" [button]"],["editor","type into \"Location\" [field]"],["editor","press \"Save\" [button]"],["month","done"]]},
+{"task": "book club is off, take it out", "steps": [["month","press \"Book club\" [button]"],["details","press \"Delete Event\" [button]"],["month","done"]]},
+{"task": "block the whole day on the 28th for moving flat", "steps": [["month","press \"New Event\" [button]"],["editor","type into \"Title\" [field]"],["editor","press \"All Day\" [switch]"],["editor","type into \"Starts\" [field]"],["editor","press \"Save\" [button]"],["month","done"]]},
+{"task": "New entry: parents' evening, Tuesday 7pm, in the school hall. Should go in the Family calendar, and note down that I'm bringing the consent forms", "steps": [["month","press \"New Event\" [button]"],["editor","type into \"Title\" [field]"],["editor","type into \"Location\" [field]"],["editor","type into \"Starts\" [field]"],["editor","type into \"Calendar\" [combo box]"],["editor","type into \"Notes\" [document]"],["editor","press \"Save\" [button]"],["month","done"]]},
+{"task": "where did I put the car service? look it up", "steps": [["month","type into \"Search events\" [field]"],["month","press return"],["week","done"]]}
+]
+}

@@ -1,0 +1,28 @@
+{
+"app": "Archivverwaltung",
+"screens": {
+"archiv": [["Entpacken","button"],["Dateien hinzufügen","button"],["fotos-2024.zip","label"],["Suchen","toggle"],["Hauptmenü","button"],["Minimieren","button"],["Maximieren","button"],["Schließen","button"],["Zurück","button"],["Vor","button"],["Übergeordneter Ordner","button"],["Persönlicher Ordner","button"],["Ort:","label"],["Ort","field"],["Name","button"],["Größe","button"],["Typ","button"],["Änderungsdatum","button"],["Sommer","cell"],["Winter","cell"],["IMG_0412.jpg","cell"],["IMG_0413.jpg","cell"],["liesmich.txt","cell"],["5 Objekte (18,4 MB)","text"]],
+"hauptmenue": [["Neues Archiv …","menu item"],["Öffnen …","menu item"],["Speichern unter …","menu item"],["Integrität überprüfen","menu item"],["Eigenschaften","menu item"],["Passwort …","menu item"],["Alle Dateien anzeigen","radio button"],["Als Ordner anzeigen","radio button"],["Seitenleiste","check box"],["Tastenkürzel","menu item"],["Hilfe","menu item"],["Info zu Archivverwaltung","menu item"]],
+"entpacken": [["Entpacken","heading"],["Abbrechen","button"],["Entpacken","button"],["Persönlicher Ordner","list item"],["Dokumente","list item"],["Downloads","list item"],["Bilder","list item"],["Ordner anlegen","button"],["Alle Dateien","radio button"],["Ausgewählte Dateien","radio button"],["Dateien:","radio button"],["Dateien","field"],["Ordnerstruktur beibehalten","check box"],["Neuere Dateien nicht überschreiben","check box"]],
+"fertig": [["Entpacken","heading"],["Erfolg","image"],["Das Entpacken wurde erfolgreich abgeschlossen","text"],["Beenden","button"],["Dateien anzeigen","button"],["Schließen","button"]],
+"passwort": [["Passwort","heading"],["Passwort:","label"],["Passwort","password text"],["Auch die Dateiliste verschlüsseln","check box"],["Abbrechen","button"],["Speichern","button"]],
+"neues_archiv": [["Neues Archiv","heading"],["Abbrechen","button"],["Anlegen","button"],["Dateiname","field"],["Erweiterung","combo box"],["Ort","button"],["Weitere Optionen","heading"],["Passwort","password text"],["Auch die Dateiliste verschlüsseln","check box"],["In Teile aufteilen von","check box"],["MB","spin button"]]
+},
+"tasks": [
+{"task": "pack das alles in die Downloads aus", "steps": [["archiv","press \"Entpacken\" [button]"],["entpacken","press \"Downloads\" [list item]"],["entpacken","press \"Entpacken\" [button]"],["fertig","done"]]},
+{"task": "gut, die Meldung kann weg", "steps": [["fertig","press \"Schließen\" [button]"],["archiv","done"]]},
+{"task": "Hol mir nur die liesmich.txt raus und leg sie in Dokumente", "steps": [["archiv","type into \"liesmich.txt\" [cell]"],["archiv","press \"Entpacken\" [button]"],["entpacken","press \"Dokumente\" [list item]"],["entpacken","press \"Ausgewählte Dateien\" [radio button]"],["entpacken","press \"Entpacken\" [button]"],["fertig","done"]]},
+{"task": "Ich möchte das Archiv mit einem Kennwort schützen", "steps": [["archiv","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Passwort …\" [menu item]"],["passwort","type into \"Passwort\" [password text]"],["passwort","press \"Speichern\" [button]"],["archiv","done"]]},
+{"task": "Kennwort hab ich schon eingetippt, verschlüssel bitte auch die Dateinamen und übernimm das", "steps": [["passwort","press \"Auch die Dateiliste verschlüsseln\" [check box]"],["passwort","press \"Speichern\" [button]"],["archiv","done"]]},
+{"task": "doch kein Passwort, lass es wie es ist", "steps": [["passwort","press \"Abbrechen\" [button]"],["archiv","done"]]},
+{"task": "prüf mal, ob das Zip heil ist", "steps": [["archiv","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Integrität überprüfen\" [menu item]"],["archiv","done"]]},
+{"task": "was ist hier am größten? ordne danach", "steps": [["archiv","press \"Größe\" [button]"],["archiv","done"]]},
+{"task": "Mach ein neues Archiv namens belege, Format tar.xz", "steps": [["archiv","press ctrl+n"],["neues_archiv","type into \"Dateiname\" [field]"],["neues_archiv","type into \"Erweiterung\" [combo box]"],["neues_archiv","press \"Anlegen\" [button]"],["archiv","done"]]},
+{"task": "Erstell über das Menü ein Archiv sicherung, mit Passwort und in Stücken von 100 MB", "steps": [["archiv","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Neues Archiv …\" [menu item]"],["neues_archiv","type into \"Dateiname\" [field]"],["neues_archiv","type into \"Passwort\" [password text]"],["neues_archiv","press \"In Teile aufteilen von\" [check box]"],["neues_archiv","type into \"MB\" [spin button]"],["neues_archiv","press \"Anlegen\" [button]"],["archiv","done"]]},
+{"task": "zeig alles als flache Liste, ohne die Ordner", "steps": [["archiv","press \"Hauptmenü\" [button]"],["hauptmenue","press \"Alle Dateien anzeigen\" [radio button]"],["archiv","done"]]},
+{"task": "ich will was entpacken, mach den Dialog dafür auf", "steps": [["entpacken","done"]]},
+{"task": "Entpack nach Bilder, aber was dort schon neuer ist, darf nicht überschrieben werden", "steps": [["archiv","press \"Entpacken\" [button]"],["entpacken","press \"Bilder\" [list item]"],["entpacken","press \"Neuere Dateien nicht überschreiben\" [check box]"],["entpacken","press \"Entpacken\" [button]"],["fertig","done"]]},
+{"task": "eine Ebene hoch", "steps": [["archiv","press \"Übergeordneter Ordner\" [button]"],["archiv","done"]]},
+{"task": "Seitenleiste einblenden", "steps": [["archiv","press f9"],["archiv","done"]]}
+]
+}

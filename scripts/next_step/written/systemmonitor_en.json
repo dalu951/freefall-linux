@@ -1,0 +1,28 @@
+{
+"app": "System Monitor",
+"screens": {
+"processes": [["Processes","tab"],["Resources","tab"],["File Systems","tab"],["Search","toggle"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Process Name","button"],["User","button"],["% CPU","button"],["ID","button"],["Memory","button"],["Disk read total","button"],["Disk write total","button"],["Disk read","button"],["Disk write","button"],["Priority","button"],["chrome","cell"],["code","cell"],["gnome-shell","cell"],["slack","cell"],["spotify","cell"],["Xorg","cell"],["pipewire-pulse","cell"],["dockerd","cell"],["python3","cell"],["tracker-miner-fs-3","cell"],["evolution-alarm-notify","cell"],["End Process","button"],["Process Properties","button"]],
+"search": [["Processes","tab"],["Resources","tab"],["File Systems","tab"],["Search","toggle"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["Search","field"],["Process Name","button"],["User","button"],["% CPU","button"],["ID","button"],["Memory","button"],["Priority","button"],["chrome","cell"],["chrome_crashpad_handler","cell"],["chromedriver","cell"],["End Process","button"],["Process Properties","button"]],
+"proc_menu": [["Properties","menu item"],["Memory Maps","menu item"],["Open Files","menu item"],["Change Priority","menu item"],["Set Affinity","menu item"],["Stop","menu item"],["Continue","menu item"],["End","menu item"],["Kill","menu item"]],
+"kill": [["Warning","image"],["Kill the selected process?","heading"],["Killing a process may destroy data.","label"],["Only unresponsive processes should be killed.","label"],["Cancel","button"],["Kill Process","button"]],
+"end": [["Warning","image"],["End the selected process?","heading"],["Ending a process may destroy data.","label"],["Only unresponsive processes should be ended.","label"],["Cancel","button"],["End Process","button"]],
+"resources": [["Processes","tab"],["Resources","tab"],["File Systems","tab"],["Main Menu","button"],["Minimize","button"],["Maximize","button"],["Close","button"],["CPU","heading"],["CPU1 8.0%","label"],["CPU2 22.3%","label"],["CPU3 3.1%","label"],["CPU4 61.7%","label"],["Memory and Swap","heading"],["Memory","label"],["6.2 GiB (39.8%) of 15.5 GiB","label"],["Swap","label"],["0 bytes (0.0%) of 2.0 GiB","label"],["Network","heading"],["Receiving","label"],["Sending","label"],["Total Received","label"],["Total Sent","label"]]
+},
+"tasks": [
+{"task": "chrome is eating all my RAM and won't close. kill it, the hard way, from its right-click menu", "steps": [["processes","type into \"chrome\" [cell]"],["processes","press shift+f10"],["proc_menu","press \"Kill\" [menu item]"],["kill","press \"Kill Process\" [button]"],["processes","done"]]},
+{"task": "Slack has frozen. Shut it down gently with the button at the bottom, please", "steps": [["processes","type into \"slack\" [cell]"],["processes","press \"End Process\" [button]"],["end","press \"End Process\" [button]"],["processes","done"]]},
+{"task": "Pause that python script for a while, don't end it. It's in the context menu", "steps": [["processes","type into \"python3\" [cell]"],["processes","press shift+f10"],["proc_menu","press \"Stop\" [menu item]"],["processes","done"]]},
+{"task": "the paused one can run again, resume it", "steps": [["proc_menu","press \"Continue\" [menu item]"],["processes","done"]]},
+{"task": "open the graphs", "steps": [["resources","done"]]},
+{"task": "wait, that's the wrong process! back out of this", "steps": [["kill","press \"Cancel\" [button]"],["processes","done"]]},
+{"task": "Filter the list down to chrome. Ctrl+F opens the search", "steps": [["processes","press ctrl+f"],["search","type into \"Search\" [field]"],["search","done"]]},
+{"task": "there's a stray chromedriver left over from my tests. look for it and end it, confirming is fine", "steps": [["processes","press \"Search\" [toggle]"],["search","type into \"Search\" [field]"],["search","type into \"chromedriver\" [cell]"],["search","press \"End Process\" [button]"],["end","press \"End Process\" [button]"],["search","done"]]},
+{"task": "how's memory looking?", "steps": [["processes","press \"Resources\" [tab]"],["resources","done"]]},
+{"task": "Put the biggest CPU hogs at the top", "steps": [["processes","press \"% CPU\" [button]"],["processes","done"]]},
+{"task": "done searching, clear it with Escape", "steps": [["search","press escape"],["processes","done"]]},
+{"task": "Leave the graphs and go to the process table, order it by memory, then end spotify. You can answer the question it asks with yes", "steps": [["resources","press \"Processes\" [tab]"],["processes","press \"Memory\" [button]"],["processes","type into \"spotify\" [cell]"],["processes","press \"End Process\" [button]"],["end","press \"End Process\" [button]"],["processes","done"]]},
+{"task": "yes, go ahead, I'm sure", "steps": [["end","press \"End Process\" [button]"],["processes","done"]]},
+{"task": "VS Code has locked up for good. Select code, force it out with Ctrl+K and confirm", "steps": [["processes","type into \"code\" [cell]"],["processes","press ctrl+k"],["kill","press \"Kill Process\" [button]"],["processes","done"]]},
+{"task": "Search for chrome, pick the crashpad handler in the results and kill it outright through the context menu. Confirm the warning", "steps": [["processes","press \"Search\" [toggle]"],["search","type into \"Search\" [field]"],["search","type into \"chrome_crashpad_handler\" [cell]"],["search","press shift+f10"],["proc_menu","press \"Kill\" [menu item]"],["kill","press \"Kill Process\" [button]"],["search","done"]]}
+]
+}
